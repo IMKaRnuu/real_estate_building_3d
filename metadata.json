@@ -1,0 +1,8 @@
+{
+  "name": "Remix Gajvakra heights",
+  "description": "Interactive 3D architectural visualization and human-eye-level walkthrough of Gajvakra Heights in Karjat, Maharashtra, featuring its neoclassical retail podium, 8 residential floors with all 9 apartment layouts (1, 2 \u0026 3 BHK), and late-afternoon golden sunlight.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

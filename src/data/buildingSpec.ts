@@ -372,7 +372,9 @@ export const FLATS: FlatSpec[] = [
         x2: -25.4,
         z2: -13.6,
         exterior: true,
-        openings: [{ offsetFt: 1.8, widthFt: 3.1, kind: 'door', swingDir: 1, hingeEnd: 'start', openAngle: 0.95 }],
+        // Hinged on the east jamb and opened ~88 deg so the leaf parks flat against it,
+        // instead of standing diagonally across the living room's north-east corner.
+        openings: [{ offsetFt: 1.8, widthFt: 3.1, kind: 'door', swingDir: 1, hingeEnd: 'end', openAngle: 1.53 }],
       },
       { x1: -25.4, z1: -14.2, x2: -25.4, z2: -12.6, exterior: true },
       // Kitchen North exterior wall (with wide sliding window above sink & hob)
@@ -1847,19 +1849,19 @@ export interface SunPreset {
 export const SUN_PRESETS: Record<SunPresetId, SunPreset> = {
   golden: {
     id: 'golden',
-    label: 'Daylight',
-    timeLabel: 'Karjat Clear Daylight',
-    sunPos: [-64, 58, 56],
-    sunColor: 0xfff5e8,
-    sunIntensity: 2.35,
+    label: 'Golden Hour',
+    timeLabel: 'Late afternoon',
+    sunPos: [72, 27, 45],
+    sunColor: 0xffe2bc,
+    sunIntensity: 2.65,
     hemiSky: 0xc2defa,
     hemiGround: 0x868a82,
     hemiIntensity: 1.05,
     skyTop: '#2e63a8',
     skyMid: '#7cb2e0',
     skyHorizon: '#e1ecf6',
-    fogColor: 0xdce7f1,
-    fogDensity: 0.0014,
+    fogColor: 0xb8b6aa,
+    fogDensity: 0.0028,
     exposure: 1.02,
     interiorGlow: 0.65,
     streetLampGlow: 0.15,
@@ -1878,7 +1880,7 @@ export const SUN_PRESETS: Record<SunPresetId, SunPreset> = {
     skyMid: '#6faae0',
     skyHorizon: '#d9e8f5',
     fogColor: 0xd4e4f2,
-    fogDensity: 0.0013,
+    fogDensity: 0.0034,
     exposure: 1.04,
     interiorGlow: 0.45,
     streetLampGlow: 0.05,
@@ -1889,7 +1891,7 @@ export const SUN_PRESETS: Record<SunPresetId, SunPreset> = {
     timeLabel: '6:55 PM IST',
     sunPos: [-80, 14, 38],
     sunColor: 0xffd2ad,
-    sunIntensity: 1.15,
+    sunIntensity: 0.62,
     hemiSky: 0x627ea8,
     hemiGround: 0x3b3e45,
     hemiIntensity: 0.72,
@@ -1897,9 +1899,9 @@ export const SUN_PRESETS: Record<SunPresetId, SunPreset> = {
     skyMid: '#3c537a',
     skyHorizon: '#b99386',
     fogColor: 0x4b5870,
-    fogDensity: 0.0022,
+    fogDensity: 0.0045,
     exposure: 0.98,
-    interiorGlow: 1.45,
+    interiorGlow: 2.45,
     streetLampGlow: 2.4,
   },
 };
@@ -1910,10 +1912,11 @@ export const SUN_PRESETS: Record<SunPresetId, SunPreset> = {
 export type ViewMode = 'exterior' | 'cutaway' | 'isometric' | 'walkthrough';
 
 export interface CameraPreset {
+  roomId?: string;
   id: string;
   label: string;
   subtitle: string;
-  category: 'Exterior' | 'Cutaway & Isometric' | 'Ground & 1st Floor' | 'Residences (5\'6")';
+  category: 'Exterior' | 'Cutaway & Isometric' | 'Ground & 1st Floor' | 'Residences';
   mode: ViewMode;
   floorNum?: number; // Automatically switches to this floor if provided
   flatId?: number; // Highlights/isolates this unit in isometric or jumps inside in walkthrough
@@ -1931,8 +1934,8 @@ export const CAMERA_PRESETS: CameraPreset[] = [
     subtitle: 'South-West neoclassical elevation · Ground + 12 stories',
     category: 'Exterior',
     mode: 'exterior',
-    pos: [-42, 22, 54],
-    lookAt: [0, 21, 0],
+    pos: [-46, 25, 91],
+    lookAt: [0, 18, 0],
     focalMm: 35,
   },
   {
@@ -1965,7 +1968,7 @@ export const CAMERA_PRESETS: CameraPreset[] = [
     flatId: 1,
     pos: [-10.2, 13.5, 11.8],
     lookAt: [-10.2, 1.0, 0.5],
-    focalMm: 50,
+    focalMm: 24,
   },
   {
     id: 'cutaway-typical',
@@ -2035,45 +2038,49 @@ export const CAMERA_PRESETS: CameraPreset[] = [
   },
   {
     id: 'u1-living-pov',
+    roomId: 'u1-liv',
     label: 'Flat 1001 · 2 BHK Living',
     subtitle: "17'9\" × 9'10\" living room, 4'11\" West balcony & kitchen",
-    category: 'Residences (5\'6")',
+    category: 'Residences',
     mode: 'walkthrough',
     floorNum: 10,
     flatId: 1,
-    pos: [-27.5, 0, -8.0],
-    lookAt: [-45.0, -0.05, -8.0],
+    pos: [-26.65, -0.08, -10.05],
+    lookAt: [-38.1, -0.61, -7.65],
     focalMm: 24,
   },
   {
     id: 'u1-kitchen-pov',
+    roomId: 'u1-kit',
     label: 'Flat 1001 · Modular Kitchen',
     subtitle: "12'10\" × 7'11\" granite counter, sink, hob, purifier & exhaust",
-    category: 'Residences (5\'6")',
+    category: 'Residences',
     mode: 'walkthrough',
     floorNum: 10,
     flatId: 1,
-    pos: [-25.0, 0, -7.2],
-    lookAt: [-16.0, -0.1, -10.5],
+    pos: [-24.2, -0.07, -5.8],
+    lookAt: [-17.2, -0.50, -11.4],
     focalMm: 24,
   },
   {
     id: 'u1-master-pov',
+    roomId: 'u1-mbed',
     label: 'Flat 1001 · Master Suite',
     subtitle: "13'9\" × 9'0\" master bedroom, dressing vanity & 2'6\" AT",
-    category: 'Residences (5\'6")',
+    category: 'Residences',
     mode: 'walkthrough',
     floorNum: 10,
     flatId: 1,
-    pos: [-31.5, 0, 11.2],
-    lookAt: [-45.5, -0.08, 11.2],
+    pos: [-32.9, -0.06, 13.6],
+    lookAt: [-40.6, -0.57, 8.3],
     focalMm: 24,
   },
   {
     id: 'u8-living-pov',
+    roomId: 'u8-liv',
     label: 'Flat 908 · 3 BHK Grand Living',
     subtitle: "11'10\" × 19'8\" living opening onto 11'8\" × 6'7\" balcony",
-    category: 'Residences (5\'6")',
+    category: 'Residences',
     mode: 'walkthrough',
     floorNum: 9,
     flatId: 8,
@@ -2083,9 +2090,10 @@ export const CAMERA_PRESETS: CameraPreset[] = [
   },
   {
     id: 'u9-living-pov',
+    roomId: 'u9-liv',
     label: 'Flat 909 · 3 BHK Corner Suite',
     subtitle: "South-West 3 BHK with 6'7\" South & 5'5\" West balconies",
-    category: 'Residences (5\'6")',
+    category: 'Residences',
     mode: 'walkthrough',
     floorNum: 9,
     flatId: 9,
@@ -2095,9 +2103,10 @@ export const CAMERA_PRESETS: CameraPreset[] = [
   },
   {
     id: 'u4-living-pov',
+    roomId: 'u4-liv',
     label: 'Flat 604 · 2 BHK Sahyadri View',
     subtitle: "9'10\" × 19'8\" living facing North Sahyadri hills",
-    category: 'Residences (5\'6")',
+    category: 'Residences',
     mode: 'walkthrough',
     floorNum: 6,
     flatId: 4,
@@ -2107,9 +2116,10 @@ export const CAMERA_PRESETS: CameraPreset[] = [
   },
   {
     id: 'u6-living-pov',
+    roomId: 'u6-liv',
     label: 'Flat 606 · Compact 1 BHK',
     subtitle: "15'9\" × 9'10\" living with 4'9\" East balcony",
-    category: 'Residences (5\'6")',
+    category: 'Residences',
     mode: 'walkthrough',
     floorNum: 6,
     flatId: 6,
@@ -2121,7 +2131,7 @@ export const CAMERA_PRESETS: CameraPreset[] = [
     id: 'core-passage',
     label: "5'0\" Passage & Lift Core",
     subtitle: 'CCTV dome cameras, intercom, fire cabinets & dual lifts',
-    category: 'Residences (5\'6")',
+    category: 'Residences',
     mode: 'walkthrough',
     floorNum: 6,
     pos: [-18.0, 0, -15.5],
@@ -2153,15 +2163,22 @@ export function findRoomAtFt(
     }
   }
 
-  const allowedFlats = floorNum === 1 ? FLATS.filter((f) => f.availableOnFirstFloor) : FLATS;
-  for (const flat of allowedFlats) {
+  for (const flat of FLATS) {
+    if (floorNum === 1 && !flat.availableOnFirstFloor) continue;
     if (xFt >= flat.x1 && xFt <= flat.x2 && zFt >= flat.z1 && zFt <= flat.z2) {
+      // Some brochure room rectangles overlap. Enclosed rooms take precedence over the lounge
+      // rectangle that extends into them (for example the primary suite in Unit 2).
+      let hit: RoomRect | undefined;
+      let smallest = Infinity;
       for (const room of flat.rooms) {
-        if (xFt >= room.x1 && xFt <= room.x2 && zFt >= room.z1 && zFt <= room.z2) {
-          return { flat, room };
+        if (xFt < room.x1 || xFt > room.x2 || zFt < room.z1 || zFt > room.z2) continue;
+        const area = (room.x2 - room.x1) * (room.z2 - room.z1);
+        if (area < smallest) {
+          hit = room;
+          smallest = area;
         }
       }
-      return { flat, room: flat.rooms[0] };
+      return { flat, room: hit ?? flat.rooms[0] };
     }
   }
 

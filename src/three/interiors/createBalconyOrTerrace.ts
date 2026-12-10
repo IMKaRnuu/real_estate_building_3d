@@ -37,19 +37,30 @@ export function createBalconyOrTerrace(
 
   // Outdoor Teak Café Bistro Table + 2 Woven Lounge Chairs + Ceramic Coffee Mugs on wider balconies
   if (Math.min(wM, dM) >= 1.28) {
-    addCylinder(g, 0.34, 0.34, 0.04, 14, cx, 0.64, cz, materials.teakWood, true);
-    addCylinder(g, 0.04, 0.13, 0.62, 8, cx, 0.31, cz, materials.darkBronze);
-    addCylinder(g, 0.035, 0.03, 0.08, 8, cx + 0.08, 0.7, cz - 0.05, materials.ceramicWhite);
+    const nook = new THREE.Group();
+    const slim = Math.min(wM,dM) < 1.8;
+    const radius = slim ? 0.24 : 0.34;
+    if (slim) {
+      const shift = Math.min(wM,dM)/2 - 0.36;
+      if (spec.balconyEdge === 'W') nook.position.x = -shift;
+      if (spec.balconyEdge === 'E') nook.position.x = shift;
+      if (spec.balconyEdge === 'N') nook.position.z = -shift;
+      if (spec.balconyEdge === 'S') nook.position.z = shift;
+    }
+    g.add(nook);
+    addCylinder(nook, radius, radius, 0.04, 14, cx, 0.64, cz, materials.teakWood, true);
+    addCylinder(nook, 0.04, 0.13, 0.62, 8, cx, 0.31, cz, materials.darkBronze);
+    addCylinder(nook, 0.035, 0.03, 0.08, 8, cx + 0.08, 0.7, cz - 0.05, materials.ceramicWhite);
 
     const alongX = wM >= dM;
     for (const side of [-1, 1]) {
       const ox = alongX ? cx + side * 0.7 : cx;
       const oz = alongX ? cz : cz + side * 0.7;
-      addBox(g, 0.48, 0.07, 0.46, ox, 0.42, oz, materials.sofaFabric, true);
-      addBox(g, 0.48, 0.44, 0.06, ox, 0.62, oz + (alongX ? 0 : side * 0.21), materials.teakWood);
+      addBox(nook, 0.48, 0.07, 0.46, ox, 0.42, oz, materials.sofaFabric, true);
+      addBox(nook, 0.48, 0.44, 0.06, ox, 0.62, oz + (alongX ? 0 : side * 0.21), materials.teakWood);
       for (const lx of [-0.19, 0.19]) {
         for (const lz of [-0.18, 0.18]) {
-          addBox(g, 0.028, 0.4, 0.028, ox + lx, 0.2, oz + lz, materials.darkBronze);
+          addBox(nook, 0.028, 0.4, 0.028, ox + lx, 0.2, oz + lz, materials.darkBronze);
         }
       }
     }

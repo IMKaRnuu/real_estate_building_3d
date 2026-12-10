@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BUILDING, FT, RoomRect, WallSegmentSpec } from '../../data/buildingSpec';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { BUILDING, FT, FlatSpec, RoomRect, WallSegmentSpec } from '../../data/buildingSpec';
 import { MaterialLibrary } from '../materialLibrary';
 
 export interface WallCollider {
@@ -10,6 +11,7 @@ export interface WallCollider {
 }
 
 export interface RoomBuilderOptions {
+  flat: FlatSpec;
   ceilingGroup: THREE.Object3D;
   ceilingHeight?: number;
   isShowroom?: boolean;
@@ -34,7 +36,26 @@ export function addBox(
   castShadow = false,
   receiveShadow = true
 ): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  let geometry: THREE.BufferGeometry;
+  if (mat.userData.pleats && h > 1) {
+    const alongZ = d > w;
+    geometry = new THREE.PlaneGeometry(Math.max(w, d), h, 40, 4);
+    const pos = geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const u = geometry.attributes.uv.getX(i);
+      const v = geometry.attributes.uv.getY(i);
+      const fold = Math.sin(u * Math.PI * 9 + 0.26 * v) * Math.min(w, d) * 0.48;
+      pos.setZ(i, fold);
+    }
+    if (alongZ) geometry.rotateY(Math.PI / 2);
+    geometry.computeVertexNormals();
+  } else if (mat.userData.edgeRadius) {
+    const radius = Math.min(mat.userData.edgeRadius, Math.min(w, h, d) * 0.42);
+    geometry = new RoundedBoxGeometry(w, h, d, 1, radius);
+  } else {
+    geometry = new THREE.BoxGeometry(w, h, d);
+  }
+  const m = new THREE.Mesh(geometry, mat);
   m.position.set(x, y, z);
   m.castShadow = castShadow;
   m.receiveShadow = receiveShadow;
@@ -224,6 +245,16 @@ export function buildWallSegment(
         addBox(leafPivot, 0.095, 0.028, 0.13, 0, 1.02, leafDir * (leafW - 0.12), mats.brassHardware);
       }
       parent.add(leafPivot);
+      // Short bounds follow the open leaf, leaving the other side of the doorway usable.
+      const leaf = leafPivot.children[0] as THREE.Mesh;
+      leaf.updateWorldMatrix(true,false);
+      const steps = Math.ceil(leafW/0.09);
+      const sample = new THREE.Vector3();
+      for (let i=0; i<steps; i++) {
+        const offset = ((i+0.5)/steps-0.5)*leafW;
+        sample.set(isHorizontal ? offset : 0, 0, isHorizontal ? 0 : offset).applyMatrix4(leaf.matrixWorld);
+        colliders.push({minX:sample.x-0.052,maxX:sample.x+0.052,minZ:sample.z-0.052,maxZ:sample.z+0.052});
+      }
     } else if (op.kind === 'open') {
       // Cased open archway with floor threshold transition strip
       addSolidSpan(op.a, op.b, DOOR_H + 0.12, wallH, false, false);
@@ -279,7 +310,13 @@ export function buildWallSegment(
         }
       } else {
         // Interior anodized aluminum French sliding doors onto balcony/AT (center walkable!)
-        const panelLen = opLenM * 0.34;
+        const panelLen = opLenM * 0.31;
+        for (const side of [-1,1]) {
+          const mid = side*(opLenM-panelLen)/2;
+          const px = x+(isHorizontal?mid:0), pz = z+(isHorizontal?0:mid);
+          const hx = isHorizontal ? panelLen/2 : 0.035, hz = isHorizontal ? 0.035 : panelLen/2;
+          colliders.push({minX:px-hx,maxX:px+hx,minZ:pz-hz,maxZ:pz+hz});
+        }
         if (isHorizontal) {
           addBox(parent, opLenM, 0.026, 0.09, x, 0.015, z, mats.darkBronze);
           addBox(parent, opLenM, 0.05, 0.095, x, frenchH - 0.025, z, mats.darkBronze);
@@ -316,14 +353,28 @@ export function addFramedArt(
   w: number,
   h: number,
   rotY: number,
-  artVariant: 1 | 2,
+  artVariant: 1 | 2 | 'left' | 'right' | 'landscape',
   mats: MaterialLibrary
 ) {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   g.rotation.y = rotY;
-  addBox(g, w + 0.05, h + 0.05, 0.028, 0, 0, 0, mats.brassHardware, false, false);
-  addBox(g, w, h, 0.032, 0, 0, 0.004, artVariant === 1 ? mats.artFrame1 : mats.artFrame2, false, false);
+  addBox(g, w + 0.035, h + 0.035, 0.036, 0, 0, 0, mats.teakWood);
+  addBox(g, w, h, 0.004, 0, 0, 0.019, mats.bedLinen);
+  const paper = new THREE.PlaneGeometry(w * 0.89, h * 0.89);
+  let surface = mats.landscapePrint;
+  if (artVariant === 1 || artVariant === 2) {
+    surface = artVariant === 1 ? mats.artFrame1 : mats.artFrame2;
+  } else if (artVariant !== 'landscape') {
+    const uv = paper.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setX(i, (uv.getX(i) + (artVariant === 'right' ? 1 : 0)) / 2);
+  }
+  const print = new THREE.Mesh(paper, surface);
+  print.position.z = 0.022;
+  g.add(print);
+  const glazing = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mats.windowGlass);
+  glazing.position.z = 0.026;
+  g.add(glazing);
   parent.add(g);
 }
 
@@ -344,6 +395,8 @@ export function addArchedFloorLamp(
   arm.rotation.z = -1.15;
   const shade = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), mats.warmLampGlow);
   shade.position.set(0.36, 1.66, 0);
+  addCylinder(g, 0.012, 0.012, 0.09, 10, 0.36, 1.827, 0, mats.brassHardware);
+  addCylinder(g, 0.031, 0.044, 0.026, 16, 0.36, 1.789, 0, mats.brassHardware);
   g.add(arm, shade);
   parent.add(g);
 }
@@ -400,23 +453,16 @@ export function addRoomFalseCeiling(
   addBox(ceilingGroup, 0.04, 0.025, coveD, cx - coveW / 2, yLed, cz, mats.coveLedWarm, false, false);
   addBox(ceilingGroup, 0.04, 0.025, coveD, cx + coveW / 2, yLed, cz, mats.coveLedWarm, false, false);
 
+  const insetY = ceilY - (Math.min(wM,dM) * 0.14 <= border + 0.08 ? trayH : 0);
+  const downlights = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.055, 0.055, 0.02, 12), mats.warmLampGlow, 4);
+  let index = 0;
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      addCylinder(
-        ceilingGroup,
-        0.055,
-        0.055,
-        0.02,
-        10,
-        cx + sx * (wM * 0.36),
-        ceilY - trayH - 0.008,
-        cz + sz * (dM * 0.36),
-        mats.warmLampGlow,
-        false,
-        false
-      );
+      downlights.setMatrixAt(index++, new THREE.Matrix4().makeTranslation(
+        cx + sx * wM * 0.36, insetY - 0.008, cz + sz * dM * 0.36));
     }
   }
+  ceilingGroup.add(downlights);
 
   if (addFan) {
     addCeilingFan(ceilingGroup, cx, cz, ceilY, mats);
@@ -440,20 +486,28 @@ export function addIndoorPlant(
 
   addCylinder(g, 0.02 * scale, 0.026 * scale, 0.58 * scale, 6, 0, 0.46 * scale, 0, mats.palmTrunk);
 
-  const offsets: Array<[number, number, number, number]> = [
-    [0, 0.82, 0, 1.15],
-    [0.15, 0.66, 0.1, 0.88],
-    [-0.15, 0.7, -0.09, 0.9],
-    [0.08, 0.6, -0.15, 0.8],
-    [-0.08, 0.9, 0.12, 0.74],
-  ];
-  for (const [ox, oy, oz, s] of offsets) {
-    const leaf = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22 * scale, 0), mats.plantLeaf);
-    leaf.position.set(ox * scale, oy * scale, oz * scale);
-    leaf.scale.set(s, s * 0.78, s);
-    leaf.castShadow = false;
-    g.add(leaf);
+  const blade = new THREE.PlaneGeometry(1, 1, 6, 8);
+  const pos = blade.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const t = blade.attributes.uv.getY(i);
+    const x = pos.getX(i);
+    const width = Math.pow(Math.sin(Math.PI * t), 0.72);
+    pos.setXYZ(i, x * width * 0.24, t * 0.17 - t * t * 0.14 + Math.abs(x) * width * 0.045, t * 0.30);
   }
+  blade.computeVertexNormals();
+  const leaves = new THREE.InstancedMesh(blade, mats.plantLeaf, 23);
+  const pose = new THREE.Object3D();
+  const color = new THREE.Color();
+  for (let i = 0; i < leaves.count; i++) {
+    pose.position.set(0, scale * (0.48 + i * 0.022), 0);
+    pose.rotation.set(-0.2 - (i % 4) * 0.14, i * 2.39996, 0, 'YXZ');
+    pose.scale.setScalar(scale * (0.72 + 0.28 * Math.sin(i * 1.4)));
+    pose.updateMatrix();
+    leaves.setMatrixAt(i, pose.matrix);
+    leaves.setColorAt(i, color.setRGB(0.72 + (i % 4) * 0.08, 0.8 + (i % 3) * 0.08, 0.7));
+  }
+  addCylinder(g, 0.008 * scale, 0.012 * scale, 0.55 * scale, 6, 0, 0.78 * scale, 0, mats.teakWood);
+  g.add(leaves);
   parent.add(g);
 }
 
@@ -473,21 +527,31 @@ export function addDiningSet(
       addCylinder(parent, 0.032, 0.022, 0.72, 8, x + lx, 0.36, z + lz, mats.teakWood);
     }
   }
-  addCylinder(parent, 0.15, 0.09, 0.075, 12, x, 0.81, z, mats.terracottaPot);
+  const bowlProfile = [[0,0], [0.064,0], [0.12,0.027], [0.157,0.066],
+    [0.15,0.068], [0.113,0.033], [0.058,0.009], [0,0.009]];
+  const bowl = new THREE.Mesh(new THREE.LatheGeometry(bowlProfile.map(([r,h]) => new THREE.Vector2(r,h)), 36), mats.terracottaPot);
+  bowl.position.set(x, 0.7775, z);
+  bowl.castShadow = true;
+  parent.add(bowl);
 
-  // 4 Upholstered Velvet Dining Chairs with 4 slim metal legs each
-  for (const cx of [-0.36, 0.36]) {
-    for (const cz of [-0.58, 0.58]) {
-      const chairX = x + cx;
-      const chairZ = z + cz;
-      addBox(parent, 0.44, 0.065, 0.42, chairX, 0.45, chairZ, mats.velvetTeal, true);
-      addBox(parent, 0.44, 0.42, 0.055, chairX, 0.68, chairZ + (cz > 0 ? 0.19 : -0.19), mats.velvetTeal);
-      for (const legX of [-0.18, 0.18]) {
-        for (const legZ of [-0.17, 0.17]) {
-          addBox(parent, 0.026, 0.43, 0.026, chairX + legX, 0.215, chairZ + legZ, mats.darkBronze);
-        }
+  // The four dining chairs share one draw for each upholstered part and one for their legs.
+  const seats = new THREE.InstancedMesh(new RoundedBoxGeometry(0.44, 0.065, 0.42, 2, 0.026), mats.velvetTeal, 4);
+  const backs = new THREE.InstancedMesh(new RoundedBoxGeometry(0.44, 0.42, 0.065, 2, 0.028), mats.velvetTeal, 4);
+  const legs = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.015, 0.010, 0.4075, 10), mats.darkBronze, 16);
+  const matrix = new THREE.Matrix4();
+  let chair = 0, leg = 0;
+  for (const dx of [-0.36, 0.36]) {
+    for (const dz of [-0.58, 0.58]) {
+      seats.setMatrixAt(chair, matrix.makeTranslation(x+dx, 0.45, z+dz));
+      backs.setMatrixAt(chair++, matrix.makeTranslation(x+dx, 0.68, z+dz+Math.sign(dz)*0.19));
+      for (const lx of [-0.18,0.18]) for (const lz of [-0.17,0.17]) {
+        legs.setMatrixAt(leg++, matrix.makeTranslation(x+dx+lx, 0.21375, z+dz+lz));
       }
     }
+  }
+  for (const part of [seats,backs,legs]) {
+    part.castShadow = part.receiveShadow = true;
+    parent.add(part);
   }
 
   // Brass & Opal-Glass Pendant Chandelier suspended above dining table

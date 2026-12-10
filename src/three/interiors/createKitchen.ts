@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { finishCounter } from './kitchenDetails';
 import { FT, RoomRect } from '../../data/buildingSpec';
 import { MaterialLibrary } from '../materialLibrary';
 import { addBox, RoomBuilderOptions, WALL_H_TYPICAL } from './interiorPrimitives';
@@ -50,32 +51,19 @@ export function createKitchen(
     addBox(g, counterLen - 0.04, 0.012, 0.014, counterX, 0.54, northZ + 0.335, materials.darkBronze);
 
     // Polished black granite worktop + designer dado backsplash + under-cabinet LED strip
-    addBox(g, counterLen + 0.04, 0.05, 0.72, counterX, 0.865, northZ, materials.graniteBlack, true);
     addBox(g, counterLen, 0.72, 0.03, counterX, 1.24, roomSpec.z1 * FT + 0.11, materials.bathWall);
     addBox(g, counterLen * 0.86, 0.02, 0.03, counterX, 1.56, roomSpec.z1 * FT + 0.18, materials.coveLedWarm, false, false);
 
     // Recessed Double Stainless-Steel Sink Basin + Curved Chrome Gooseneck Faucet
-    addBox(g, 0.78, 0.03, 0.46, counterX - 0.62, 0.892, northZ, materials.brushedChrome);
-    addBox(g, 0.7, 0.015, 0.38, counterX - 0.62, 0.902, northZ, materials.darkBronze);
-    addBox(g, 0.035, 0.36, 0.035, counterX - 0.62, 1.07, northZ - 0.22, materials.brushedChrome);
-    addBox(g, 0.035, 0.035, 0.17, counterX - 0.62, 1.24, northZ - 0.14, materials.brushedChrome);
-    addBox(g, 0.03, 0.06, 0.03, counterX - 0.62, 1.21, northZ - 0.06, materials.brushedChrome);
 
     // 4-Burner Glass Cooktop Hob + Burner Grates + Curved Glass & Steel Chimney Hood
     addBox(g, 0.7, 0.04, 0.52, counterX + 0.55, 0.9, northZ, materials.oledScreen);
-    for (const bx of [-0.17, 0.17]) {
-      for (const bz of [-0.12, 0.12]) {
-        addBox(g, 0.13, 0.018, 0.13, counterX + 0.55 + bx, 0.925, northZ + bz, materials.darkBronze);
-      }
-    }
     addBox(g, 0.78, 0.08, 0.5, counterX + 0.55, 1.74, northZ - 0.04, materials.glassPartition, false, false);
     addBox(g, 0.74, 0.12, 0.44, counterX + 0.55, 1.8, northZ - 0.06, materials.brushedChrome);
     addBox(g, 0.28, 0.68, 0.26, counterX + 0.55, 2.2, northZ - 0.14, materials.brushedChrome);
 
     // Overhead cabinets flanking chimney + Espresso machine + Teak chopping board
     addBox(g, 0.74, 0.62, 0.36, counterX - 0.08, 1.9, northZ - 0.14, materials.glossyCabinetWhite);
-    addBox(g, 0.26, 0.32, 0.24, counterX - 0.05, 1.04, northZ - 0.12, materials.darkBronze);
-    addBox(g, 0.34, 0.025, 0.24, counterX + 0.05, 0.905, northZ + 0.12, materials.teakWood);
 
     // Brochure Wall-Mounted RO Water Purifier + Exhaust Fan
     addBox(g, 0.34, 0.46, 0.22, counterX - 1.18, 1.56, roomSpec.z1 * FT + 0.2, materials.applianceWhite);
@@ -88,6 +76,7 @@ export function createKitchen(
     addBox(g, 0.66, 1.88, 0.68, eastX - 0.04, 0.94, roomSpec.z2 * FT - 0.5, materials.liftDoorSteel, true);
     addBox(g, 0.03, 0.92, 0.03, eastX - 0.38, 1.1, roomSpec.z2 * FT - 0.52, materials.brushedChrome);
     addBox(g, 0.03, 0.92, 0.03, eastX - 0.38, 1.1, roomSpec.z2 * FT - 0.46, materials.brushedChrome);
+    finishCounter(g, materials, counterX, northZ, counterLen, northZ + 0.33, counterX + 0.55, counterX - 0.62, 0.78);
     return g;
   }
 
@@ -95,15 +84,11 @@ export function createKitchen(
   const platLen = Math.max(1.4, wM - 0.55);
   addBox(g, platLen, 0.78, 0.62, cx, 0.45, northZ, materials.glossyCabinetWhite, true);
   addBox(g, platLen, 0.08, 0.56, cx, 0.04, northZ + 0.02, materials.darkBronze);
-  addBox(g, platLen + 0.03, 0.05, 0.68, cx, 0.865, northZ, materials.graniteBlack);
   addBox(g, platLen, 0.66, 0.03, cx, 1.22, roomSpec.z1 * FT + 0.11, materials.bathWall);
   addBox(g, platLen * 0.82, 0.02, 0.03, cx, 1.56, roomSpec.z1 * FT + 0.16, materials.coveLedWarm, false, false);
   addBox(g, platLen * 0.58, 0.58, 0.36, cx - platLen * 0.15, 1.88, northZ - 0.12, materials.glossyCabinetWhite);
 
   // Sink + chrome gooseneck tap
-  addBox(g, 0.58, 0.03, 0.42, cx - platLen * 0.24, 0.892, northZ, materials.brushedChrome);
-  addBox(g, 0.03, 0.32, 0.03, cx - platLen * 0.24, 1.05, northZ - 0.19, materials.brushedChrome);
-  addBox(g, 0.03, 0.03, 0.14, cx - platLen * 0.24, 1.2, northZ - 0.12, materials.brushedChrome);
 
   // Cooktop hob + chimney hood
   addBox(g, 0.6, 0.04, 0.46, cx + platLen * 0.22, 0.895, northZ, materials.oledScreen);
@@ -118,5 +103,6 @@ export function createKitchen(
     addBox(g, 0.03, 0.85, 0.03, roomSpec.x2 * FT - 0.77, 1.08, cz + dM * 0.2, materials.brushedChrome);
   }
 
+  finishCounter(g, materials, cx, northZ, platLen, northZ + 0.31, cx + platLen * 0.22, cx - platLen * 0.24, 0.58);
   return g;
 }

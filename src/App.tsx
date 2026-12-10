@@ -21,6 +21,8 @@ import {
   ProjectedMeasureTag,
   RoomAnglePreset,
 } from './three/GajvakraScene';
+import { RoomViews, type RoomView } from './components/RoomViews';
+import { InteriorCinemaHud } from './components/InteriorCinemaHud';
 import { FloorPlanPopover } from './components/FloorPlanPopover';
 import { MeasurementPanel } from './components/MeasurementPanel';
 import { WalkthroughMinimap, WalkPoseListener } from './components/WalkthroughMinimap';
@@ -41,7 +43,7 @@ const MODE_LABEL: Record<ViewMode, string> = {
   exterior: 'Building',
   cutaway: 'Floor Cutaway',
   isometric: 'Flat Isometric',
-  walkthrough: "Walk 5'6\"",
+  walkthrough: 'Walkthrough',
 };
 
 const CAMERA_STYLE_LABEL: Record<CameraViewStyle, string> = {
@@ -121,6 +123,7 @@ export const App: React.FC = () => {
     (window.matchMedia?.('(pointer: coarse)').matches ||
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent))
   );
+  const [cinemaOpen, setCinemaOpen] = useState(() => new URLSearchParams(window.location.search).get('view') === 'interior');
   const [ready, setReady] = useState<boolean>(false);
   const [curtainHidden, setCurtainHidden] = useState<boolean>(false);
   const [hudIdle, setHudIdle] = useState<boolean>(false);
@@ -141,6 +144,7 @@ export const App: React.FC = () => {
   const [demoProgress, setDemoProgress] = useState<DemoProgressState | null>(null);
   const [recordedVideo, setRecordedVideo] = useState<RecordedDemoResult | null>(null);
   const [cameraStyle, setCameraStyle] = useState<CameraViewStyle>('orbit');
+  const [orbitPlaying, setOrbitPlaying] = useState(false);
   const [roofVisible, setRoofVisible] = useState<boolean>(false);
   const [activeAnglePreset, setActiveAnglePreset] = useState<RoomAnglePreset | null>(null);
 
@@ -163,6 +167,8 @@ export const App: React.FC = () => {
     if (!el) return;
 
     const controller = new GajvakraScene(el, {
+      onOrbitPlayback: setOrbitPlaying,
+      onResumeWalk: () => setCameraStyle('human-eye'),
       onWalkPose: (xFt, zFt, yawRad) => {
         poseListenerRef.current?.(xFt, zFt, yawRad);
       },
@@ -206,7 +212,7 @@ export const App: React.FC = () => {
         setCameraStyle('orbit');
         setRoofVisible(false);
         setActiveAnglePreset(null);
-        setFocalMm(50);
+        setFocalMm(24);
         controller.setCeilingVisible(null);
         controller.inspectFlatIsometric(flatId);
       },
@@ -233,6 +239,17 @@ export const App: React.FC = () => {
     });
 
     sceneRef.current = controller;
+    const initialView = new URLSearchParams(window.location.search).get('view');
+    if (initialView === 'walkthrough' || initialView === 'orbit') {
+      const living = CAMERA_PRESETS.find(p => p.id === 'u1-living-pov')!;
+      controller.goToPreset(living);
+      const orbiting = initialView === 'orbit' && controller.orbitCurrentRoom();
+      setActivePresetId(living.id);
+      setMode('walkthrough');
+      setCameraStyle(orbiting ? 'orbit' : 'human-eye');
+      setFocalMm(24);
+      setRoofVisible(true);
+    }
     const fallbackTimer = window.setTimeout(() => {
       setReady(true);
       setCurtainHidden(true);
@@ -289,6 +306,10 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts (H = hide/show controls, M = Floor Plan, P = cycle mode, Escape = close)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (cinemaOpen) {
+        if (e.key === 'Escape') setCinemaOpen(false);
+        return;
+      }
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       if (e.key === 'h' || e.key === 'H') {
         setDockCollapsed((v) => !v);
@@ -323,7 +344,7 @@ export const App: React.FC = () => {
             setCameraStyle('orbit');
             setRoofVisible(false);
             setActiveAnglePreset(null);
-            setFocalMm(50);
+            setFocalMm(24);
           } else {
             setActivePresetId('u1-living-pov');
             setCameraStyle('human-eye');
@@ -341,7 +362,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [cinemaOpen]);
 
   const handleCycleMode = () => {
     const next = MODE_ORDER[(MODE_ORDER.indexOf(mode) + 1) % MODE_ORDER.length];
@@ -365,7 +386,7 @@ export const App: React.FC = () => {
     } else if (next === 'isometric') {
       setCameraStyle('orbit');
       setRoofVisible(false);
-      setFocalMm(50);
+      setFocalMm(24);
       sceneRef.current?.inspectFlatIsometric(selectedFlatId, activeFloor === 0 ? 10 : activeFloor);
     } else {
       setCameraStyle('human-eye');
@@ -422,15 +443,15 @@ export const App: React.FC = () => {
     sceneRef.current?.goToPreset(preset);
   };
 
-  const handleInspectIso = (flatId: number) => {
-    const fl = activeFloor === 0 ? 10 : activeFloor;
+  const handleInspectIso = (flatId: number, fl = activeFloor || 10) => {
+    setActivePresetId(flatId === 1 && fl === 10 ? 'iso-flat-1001' : '');
     setActiveFloor(fl);
     setSelectedFlatId(flatId);
     setMode('isometric');
     setCameraStyle('orbit');
     setRoofVisible(false);
     setActiveAnglePreset(null);
-    setFocalMm(50);
+    setFocalMm(24);
     setHoverInfo(null);
     setHoverFloorInfo(null);
     setHoverRoomInfo(null);
@@ -484,6 +505,8 @@ export const App: React.FC = () => {
     const fl = activeFloor === 0 ? 10 : activeFloor;
     setActiveFloor(fl);
     setSelectedFlatId(flatId);
+    const preset = CAMERA_PRESETS.find(p => p.flatId === flatId && p.mode === 'walkthrough');
+    setActivePresetId(preset?.floorNum === fl ? preset.id : '');
     setMode('walkthrough');
     setCameraStyle('human-eye');
     setRoofVisible(true);
@@ -496,10 +519,11 @@ export const App: React.FC = () => {
     sceneRef.current?.jumpToFlat(flatId);
   };
 
-  const handleEnterRoom = (flatId: number, roomId: string) => {
-    const fl = activeFloor === 0 ? 10 : activeFloor;
+  const handleEnterRoom = (flatId: number, roomId: string, fl = activeFloor || 10) => {
     setActiveFloor(fl);
     setSelectedFlatId(flatId);
+    const preset = CAMERA_PRESETS.find(p => p.roomId === roomId && p.flatId === flatId);
+    setActivePresetId(preset?.floorNum === fl ? preset.id : '');
     setMode('walkthrough');
     setCameraStyle('human-eye');
     setRoofVisible(true);
@@ -510,6 +534,24 @@ export const App: React.FC = () => {
     setHoverRoomInfo(null);
     sceneRef.current?.setCeilingVisible(null);
     sceneRef.current?.enterRoomInFlat(flatId, roomId);
+  };
+
+  const handleRoomView = (view: RoomView) => {
+    const id = cinemaOpen ? 1 : selectedFlatId;
+    const floor = cinemaOpen ? 10 : activeFloor || 10;
+    if (cinemaOpen) {
+      sceneRef.current?.closeCinema();
+      setCinemaOpen(false);
+      sceneRef.current?.setActiveFloor(floor);
+    }
+    if (view === 'overview') {
+      handleInspectIso(id,floor);
+      return;
+    }
+    const flat = FLATS.find(f => f.id === id)!;
+    const room = view === 'living' ? flat.rooms.find(r => r.kind === 'living')
+      : flat.rooms.find(r => r.kind === 'master') ?? flat.rooms.find(r => r.kind === 'bedroom');
+    if (room) handleEnterRoom(id,room.id,floor);
   };
 
   const handleCycleSun = () => {
@@ -664,6 +706,17 @@ export const App: React.FC = () => {
   const displayFloorForFlat = activeFloor === 0 ? 10 : activeFloor;
   const activeFlatSpec = FLATS.find((f) => f.id === (telemetry.flatId ?? selectedFlatId)) ?? FLATS[0];
   const selectedFlatSpec = FLATS.find((f) => f.id === selectedFlatId) ?? FLATS[0];
+  const isRoomOrbit = mode === 'walkthrough' && cameraStyle === 'orbit';
+  const canOrbitRoom = mode === 'walkthrough' && selectedFlatSpec.rooms.some(
+    room => room.id === telemetry.roomId && ['living', 'bedroom', 'master'].includes(room.kind)
+  );
+  const handleOrbitRoom = () => {
+    if (canOrbitRoom && sceneRef.current?.orbitCurrentRoom()) {
+      setCameraStyle('orbit');
+      setActiveAnglePreset(null);
+      setFocalMm(24);
+    } else handleInspectIso(selectedFlatId);
+  };
   const tourableRooms = useMemo(() => getTourableFlatRooms(selectedFlatSpec.rooms), [selectedFlatSpec]);
   const visibleUnitsOnFloor = useMemo(
     () => (activeFloor === 1 ? FLATS.filter((f) => f.availableOnFirstFloor) : FLATS),
@@ -707,9 +760,20 @@ export const App: React.FC = () => {
   const hoveredFlat = hoverInfo ? FLATS.find((f) => f.id === hoverInfo.flatId) : null;
 
   return (
-    <div className="viewport-shell">
+    <div className={cinemaOpen ? "viewport-shell cinema-open" : "viewport-shell"}>
       {/* 100% Unobstructed Full-Bleed WebGL2 Architectural Canvas */}
       <div ref={mountRef} className="webgl-mount" aria-label="Gajvakra Heights 3D WebGL2 Viewport" />
+
+      {ready && cinemaOpen && sceneRef.current && (
+        <InteriorCinemaHud scene={sceneRef.current} onClose={() => setCinemaOpen(false)} onRoomView={handleRoomView} />
+      )}
+      {ready && !cinemaOpen && !demoProgress?.running && !planOpen && !recordedVideo && (
+        <nav className="presentation-entries" aria-label="Apartment presentations">
+          {(mode === 'walkthrough' || mode === 'isometric') && activeFloor > 0 && <RoomViews onSelect={handleRoomView} onOrbit={canOrbitRoom ? handleOrbitRoom : undefined} orbitActive={isRoomOrbit} />}
+          {mode !== 'walkthrough' && mode !== 'isometric' && <button className="cinema-entry" type="button" onClick={() => handleWalkSelectedFlat(selectedFlatId)}>Walk apartment</button>}
+          <button className="cinema-entry" type="button" onClick={() => setCinemaOpen(true)}>Interior cinema <span aria-hidden="true">↗</span></button>
+        </nav>
+      )}
 
       {contextLost && (
         <div className="context-fallback" role="alert">
@@ -777,7 +841,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Mobile-Only Compact Touch Walk Pad in Walk 5'6" Mode (Hidden on Desktop) */}
-      {isTouchDevice && mode === 'walkthrough' && !planOpen && !dockCollapsed && (
+      {isTouchDevice && mode === 'walkthrough' && !isRoomOrbit && !planOpen && !dockCollapsed && (
         <div
           className="mobile-walk-pad"
           role="group"
@@ -925,6 +989,20 @@ export const App: React.FC = () => {
           role="toolbar"
           aria-label="Contextual Architectural Controls"
         >
+          {(mode === 'exterior' || isRoomOrbit) && !demoProgress && (
+            <button
+              type="button"
+              className={`ctx-preset-btn ${orbitPlaying ? 'active' : ''}`}
+              aria-pressed={orbitPlaying}
+              onClick={() => {
+                if (!orbitPlaying && mode === 'exterior') setActivePresetId('ext-hero');
+                sceneRef.current?.setOrbitPlaying(!orbitPlaying);
+              }}
+              title="Play or pause a slow orbit. Drag or zoom to take control."
+            >
+              {orbitPlaying ? 'Pause orbit' : 'Play orbit'}
+            </button>
+          )}
           {/* EXTERIOR MODE: Quick camera angles + instant click-any-floor hint */}
           {mode === 'exterior' && (
             <>
@@ -1020,18 +1098,18 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className={`ctx-preset-btn ${cameraStyle === 'human-eye' ? 'active' : ''}`}
-                    onClick={() => handleWalkSelectedFlat(selectedFlatId)}
-                    title={`Walk inside Flat ${getFlatUnitLabel(displayFloorForFlat, selectedFlatId)} at 5'6" human eye level`}
+                    onClick={() => isRoomOrbit ? sceneRef.current?.resumeRoomWalk() : handleWalkSelectedFlat(selectedFlatId)}
+                    title={isRoomOrbit ? 'Continue walking in this room' : `Walk inside Flat ${getFlatUnitLabel(displayFloorForFlat, selectedFlatId)} at eye level`}
                   >
-                    Human Eye
+                    {isRoomOrbit ? 'Walk here' : 'Human Eye'}
                   </button>
                   <button
                     type="button"
                     className={`ctx-preset-btn ${cameraStyle === 'orbit' ? 'active' : ''}`}
-                    onClick={() => handleInspectIso(selectedFlatId)}
-                    title={`Inspect Flat ${getFlatUnitLabel(displayFloorForFlat, selectedFlatId)} in 3D Orbit Cutaway`}
+                    onClick={handleOrbitRoom}
+                    title={isRoomOrbit ? 'Restore the opening orbit angle and zoom' : 'Drag to orbit and scroll or pinch to zoom'}
                   >
-                    Orbit
+                    {isRoomOrbit ? 'Reset orbit' : canOrbitRoom ? 'Orbit room' : 'Orbit'}
                   </button>
                   <button
                     type="button"
@@ -1059,7 +1137,7 @@ export const App: React.FC = () => {
                         type="button"
                         className={`ctx-preset-btn ${isCurrRoom ? 'active' : ''}`}
                         onClick={() => handleEnterRoom(selectedFlatId, room.id)}
-                        title={`${room.label}${room.dimLabel ? ` (${room.dimLabel})` : ''} · Click to experience at 5'6" eye level`}
+                        title={`${room.label}${room.dimLabel ? ` (${room.dimLabel})` : ''} · Click to experience at eye level`}
                       >
                         {shortLabel}
                       </button>
@@ -1158,6 +1236,7 @@ export const App: React.FC = () => {
             aria-label="Select architectural view or room"
             title="Jump to Building View, Floor Cutaway, Flat Isometric, or Walkthrough"
           >
+            {!activePresetId && <option value="">{telemetry.roomLabel}</option>}
             {groupedPresets.map(([groupName, presets]) => (
               <optgroup key={groupName} label={groupName}>
                 {presets.map((p) => (
@@ -1187,7 +1266,7 @@ export const App: React.FC = () => {
             type="button"
             className="hud-btn"
             onClick={handleCycleMode}
-            title="Cycle Building / Floor Cutaway / Flat Isometric / Walk 5'6&quot; (P)"
+            title="Cycle Building / Floor Cutaway / Flat Isometric / Walkthrough (P)"
           >
             {MODE_LABEL[mode]}
           </button>
@@ -1234,7 +1313,8 @@ export const App: React.FC = () => {
             onClick={handleCycleLens}
             title="Toggle 24mm / 35mm / 50mm architectural lens"
           >
-            {focalMm}mm
+            {/* Indoors the wide preset is the 62 deg (20 mm) architectural lens. */}
+            {focalMm === 24 && (mode === 'walkthrough' || mode === 'isometric') ? 20 : focalMm}mm
           </button>
         </div>
       </div>

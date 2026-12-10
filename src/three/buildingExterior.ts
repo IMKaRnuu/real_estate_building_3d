@@ -11,7 +11,7 @@ export interface BuildingExteriorRig {
   crownGroup: THREE.Group;
   floorHitTargets: THREE.Mesh[]; // 13 lightweight boxes (floors 0..12) for instant 3D floor picking
   setHoveredFloor: (floorNum: number | null) => void;
-  setVisibilityForMode: (mode: ViewMode, activeFloor: number) => void;
+  setVisibilityForMode: (mode: ViewMode, activeFloor: number, insideFlat?: boolean) => void;
   dispose: () => void;
 }
 
@@ -111,10 +111,17 @@ function createClassicalColumn(
   torus.position.y = baseH * 0.775;
   g.add(torus);
 
-  const shaft = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.88, radius, shaftH, fluted ? 12 : 14),
-    mats.whiteColumn
-  );
+  const shaftGeometry = new THREE.CylinderGeometry(radius * 0.88, radius, shaftH, fluted ? 64 : 20);
+  if (fluted) {
+    const pos = shaftGeometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      const flute = 0.95 + 0.05 * Math.cos(16 * Math.atan2(x, z));
+      pos.setXYZ(i, x * flute, pos.getY(i), z * flute);
+    }
+    shaftGeometry.computeVertexNormals();
+  }
+  const shaft = new THREE.Mesh(shaftGeometry, mats.litColumn);
   shaft.position.y = baseH + shaftH / 2;
   shaft.castShadow = true;
   shaft.receiveShadow = true;
@@ -164,6 +171,17 @@ function createMedallionPanel(w: number, h: number, mats: MaterialLibrary): THRE
   return g;
 }
 
+function createBalconyGuard(width: number, depth: number, mats: MaterialLibrary) {
+  const guard = createBalconyRailing(width, 1, mats);
+  for (const side of [-1, 1]) {
+    const end = createBalconyRailing(depth, 1, mats);
+    end.rotation.y = Math.PI / 2;
+    end.position.set(side * width / 2, 0, -depth / 2);
+    guard.add(end);
+  }
+  return guard;
+}
+
 function createBalconyRailing(length: number, height: number, mats: MaterialLibrary): THREE.Group {
   const g = new THREE.Group();
   const topRail = new THREE.Mesh(new THREE.BoxGeometry(length, 0.055, 0.055), mats.darkBronze);
@@ -181,6 +199,27 @@ function createBalconyRailing(length: number, height: number, mats: MaterialLibr
     g.add(picket);
   }
   return g;
+}
+
+function createFrenchWindow(width: number, height: number, finish: number, mats: MaterialLibrary) {
+  const group = new THREE.Group();
+  for (const side of [-1, 1]) {
+    const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.08, height, 0.17), mats.darkBronze);
+    jamb.position.x = side * (width - 0.08) / 2;
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(width - 0.16, 0.07, 0.17), mats.darkBronze);
+    rail.position.y = side * (height - 0.07) / 2;
+    group.add(jamb, rail);
+  }
+  const interior = new THREE.Mesh(new THREE.PlaneGeometry(width - 0.16, height - 0.14), mats.windowInteriors[finish]);
+  interior.position.z = 0.015;
+  group.add(interior);
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(width - 0.16, height - 0.14), mats.windowGlass);
+  glass.position.z = 0.105;
+  group.add(glass);
+  const stile = new THREE.Mesh(new THREE.BoxGeometry(0.055, height - 0.10, 0.045), mats.darkBronze);
+  stile.position.z = 0.115;
+  group.add(stile);
+  return group;
 }
 
 function createSignCanvasTexture(): THREE.CanvasTexture {
@@ -275,6 +314,15 @@ export function createBuildingExterior(mats: MaterialLibrary): BuildingExteriorR
     );
     glass.position.set(bx, 0.34 + winH / 2 + 0.08, zPos + 0.14);
     groundShell.add(glass);
+    for (const offset of [-0.48, 0.48]) {
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.065, winH, 0.08), mats.darkBronze);
+      jamb.position.set(bx + offset, glass.position.y, zPos + 0.17);
+      groundShell.add(jamb);
+    }
+    const transom = new THREE.Mesh(new THREE.BoxGeometry(winW, 0.075, 0.08), mats.darkBronze);
+    transom.position.set(bx, 2.8, zPos + 0.17);
+    groundShell.add(transom);
+
   }
 
   // East Side Grand Entrance Canopy (over 25'11" x 10'5" Entrance Lobby!)
@@ -578,13 +626,11 @@ export function createBuildingExterior(mats: MaterialLibrary): BuildingExteriorR
     for (const [bx, bw, balDepth] of nsBays) {
       for (const sz of [-1, 1]) {
         const zFace = sz * (halfD - 0.52);
-        const winFrame = new THREE.Mesh(new THREE.BoxGeometry(bw, fh - 0.62, 0.14), mats.darkBronze);
-        winFrame.position.set(bx, fh * 0.5 - 0.05, zFace);
-        fg.add(winFrame);
-
-        const winPane = new THREE.Mesh(new THREE.BoxGeometry(bw - 0.18, fh - 0.82, 0.06), mats.windowGlass);
-        winPane.position.set(bx, fh * 0.5 - 0.05, zFace + sz * 0.05);
-        fg.add(winPane);
+        const finish = (f * 7 + Math.round(bx + 12) + sz + 1) % 3;
+        const window = createFrenchWindow(bw, fh - 0.62, finish, mats);
+        window.position.set(bx, fh * 0.5 - 0.05, zFace);
+        window.rotation.y = sz === 1 ? 0 : Math.PI;
+        fg.add(window);
 
         const dDepth = sz === 1 ? balDepth : 0.88;
         const balSlab = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.28, 0.17, dDepth), mats.whiteTrim);
@@ -593,7 +639,8 @@ export function createBuildingExterior(mats: MaterialLibrary): BuildingExteriorR
         balSlab.receiveShadow = true;
         fg.add(balSlab);
 
-        const railing = createBalconyRailing(bw + 0.12, 1.0, mats);
+        const railing = createBalconyGuard(bw + 0.12, dDepth - 0.06, mats);
+        railing.rotation.y = sz === 1 ? 0 : Math.PI;
         railing.position.set(bx, 0.15, sz * (halfD - 0.5 + dDepth - 0.06));
         fg.add(railing);
       }
@@ -609,13 +656,11 @@ export function createBuildingExterior(mats: MaterialLibrary): BuildingExteriorR
     for (const [bz, bw, balDepth] of ewBays) {
       for (const sx of [-1, 1]) {
         const xFace = sx * (halfW - 0.52);
-        const winFrame = new THREE.Mesh(new THREE.BoxGeometry(0.14, fh - 0.62, bw), mats.darkBronze);
-        winFrame.position.set(xFace, fh * 0.5 - 0.05, bz);
-        fg.add(winFrame);
-
-        const winPane = new THREE.Mesh(new THREE.BoxGeometry(0.06, fh - 0.82, bw - 0.18), mats.windowGlass);
-        winPane.position.set(xFace + sx * 0.05, fh * 0.5 - 0.05, bz);
-        fg.add(winPane);
+        const finish = (f * 7 + Math.round(bz + 10) + sx + 1) % 3;
+        const window = createFrenchWindow(bw, fh - 0.62, finish, mats);
+        window.position.set(xFace, fh * 0.5 - 0.05, bz);
+        window.rotation.y = sx * Math.PI / 2;
+        fg.add(window);
 
         const balSlab = new THREE.Mesh(new THREE.BoxGeometry(balDepth, 0.17, bw + 0.3), mats.whiteTrim);
         balSlab.position.set(sx * (halfW - 0.5 + balDepth / 2), 0.085, bz);
@@ -623,8 +668,8 @@ export function createBuildingExterior(mats: MaterialLibrary): BuildingExteriorR
         balSlab.receiveShadow = true;
         fg.add(balSlab);
 
-        const railing = createBalconyRailing(bw + 0.16, 1.0, mats);
-        railing.rotation.y = Math.PI / 2;
+        const railing = createBalconyGuard(bw + 0.16, balDepth - 0.06, mats);
+        railing.rotation.y = sx * Math.PI / 2;
         railing.position.set(sx * (halfW - 0.5 + balDepth - 0.06), 0.15, bz);
         fg.add(railing);
       }
@@ -804,7 +849,7 @@ export function createBuildingExterior(mats: MaterialLibrary): BuildingExteriorR
     hoverBandGroup.visible = true;
   }
 
-  function setVisibilityForMode(mode: ViewMode, activeFloor: number) {
+  function setVisibilityForMode(mode: ViewMode, activeFloor: number, insideFlat = false) {
     if (mode === 'isometric') {
       // Single-Flat Isometric Cutaway: cleanly hide exterior tower so isolated flat shines like brochure render!
       groundShell.visible = false;
@@ -841,14 +886,13 @@ export function createBuildingExterior(mats: MaterialLibrary): BuildingExteriorR
       return;
     }
 
-    // Walkthrough mode: hide ONLY the active floor's solid exterior shell so real balcony views shine
-    crownGroup.visible = true;
-    groundShell.visible = activeFloor !== 0;
-    firstShell.visible = activeFloor !== 1;
-    const typIdx = activeFloor - 2;
-    typicalShells.forEach((fg, idx) => {
-      fg.visible = idx !== typIdx;
-    });
+    // The neighbouring storeys frame a window. Restore the full facade when
+    // the camera steps onto a balcony or out of the furnished apartment.
+    const visibleStorey = (floor: number) => floor !== activeFloor && (!insideFlat || Math.abs(floor - activeFloor) === 1);
+    crownGroup.visible = !insideFlat || activeFloor >= BUILDING.maxFloor - 1;
+    groundShell.visible = visibleStorey(0);
+    firstShell.visible = visibleStorey(1);
+    typicalShells.forEach((group, i) => { group.visible = visibleStorey(i + 2); });
     floorHitTargets.forEach((m) => (m.visible = false));
     hoverBandGroup.visible = false;
   }

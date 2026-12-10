@@ -1,10 +1,17 @@
 import * as THREE from 'three';
 
-function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+/**
+ * `w` x `h` is the logical drawing size. `supersample` multiplies the backing resolution
+ * while the generator keeps drawing in logical units, so vector-drawn interior surfaces
+ * (wood, fabric, marble, rug, art) stay sharp when the camera is close. Only use it for
+ * generators that draw with canvas paths/rects, not ones that edit ImageData directly.
+ */
+function makeCanvas(w: number, h: number, supersample = 1): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = w * supersample;
+  canvas.height = h * supersample;
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(supersample, supersample);
   return [canvas, ctx];
 }
 
@@ -20,7 +27,10 @@ function finalizeTexture(
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.anisotropy = Math.min(8, Math.max(1, maxAniso));
+  tex.anisotropy = Math.max(1, maxAniso);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
 }
@@ -98,7 +108,8 @@ export interface ProceduralTextureSet {
   dispose: () => void;
 }
 
-export function createProceduralTextures(maxAniso: number): ProceduralTextureSet {
+/** `HI` supersamples the close-up interior surfaces (1 on software GL, else 2). */
+export function createProceduralTextures(maxAniso: number, HI = 2): ProceduralTextureSet {
   const all: THREE.Texture[] = [];
   const track = (t: THREE.CanvasTexture) => {
     all.push(t);
@@ -108,7 +119,7 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
   // 1. Authentic Gajvakra Heights Neoclassical Warm Yellow Stucco (#F1D182) + fine plaster micro-bump
   const [stuccoC, sCtx] = makeCanvas(512, 512);
   const [stuccoB, sbCtx] = makeCanvas(512, 512);
-  sCtx.fillStyle = '#F1D182';
+  sCtx.fillStyle = '#edcf97';
   sCtx.fillRect(0, 0, 512, 512);
   sbCtx.fillStyle = '#808080';
   sbCtx.fillRect(0, 0, 512, 512);
@@ -117,7 +128,7 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
     const x = rand1() * 512;
     const y = rand1() * 512;
     const r = 14 + rand1() * 48;
-    const warm = rand1() > 0.5 ? 'rgba(218, 178, 92, 0.14)' : 'rgba(255, 244, 212, 0.14)';
+    const warm = rand1() > 0.5 ? 'rgba(218, 178, 92, 0.025)' : 'rgba(255, 244, 212, 0.025)';
     sCtx.fillStyle = warm;
     sCtx.beginPath();
     sCtx.arc(x, y, r, 0, Math.PI * 2);
@@ -224,8 +235,8 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
   const graniteColor = track(finalizeTexture(grC, true, 3, 2, maxAniso));
 
   // 6. Rich Indian Teakwood / Warm Wood-Grain Laminate
-  const [wdC, wdCtx] = makeCanvas(512, 512);
-  const [wdB, wdbCtx] = makeCanvas(512, 512);
+  const [wdC, wdCtx] = makeCanvas(512, 512, HI);
+  const [wdB, wdbCtx] = makeCanvas(512, 512, HI);
   wdCtx.fillStyle = '#7b5233';
   wdCtx.fillRect(0, 0, 512, 512);
   wdbCtx.fillStyle = '#808080';
@@ -244,7 +255,7 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
   const teakWoodBump = track(finalizeTexture(wdB, false, 1, 1, maxAniso));
 
   // 7. Woven Upholstered Sofa Linen / Boucle
-  const [fbC, fbCtx] = makeCanvas(256, 256);
+  const [fbC, fbCtx] = makeCanvas(256, 256, HI);
   fbCtx.fillStyle = '#d9d2c5';
   fbCtx.fillRect(0, 0, 256, 256);
   for (let y = 0; y < 256; y += 4) {
@@ -309,15 +320,15 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
     const x = (rand8() * 256) | 0;
     const y = (rand8() * 256) | 0;
     const pick = rand8();
-    if (pick > 0.6) stampBlock(gsData, 256, 256, x, y, 3, 85, 122, 66);
+    if (pick > 0.6) stampBlock(gsData, 256, 256, x, y, 3, 75, 109, 60);
     else if (pick > 0.25) stampBlock(gsData, 256, 256, x, y, 3, 62, 94, 48);
-    else stampBlock(gsData, 256, 256, x, y, 3, 99, 125, 68);
+    else stampBlock(gsData, 256, 256, x, y, 3, 78, 110, 59);
   }
   gsCtx.putImageData(gsImg, 0, 0);
   const grassColor = track(finalizeTexture(gsC, true, 24, 24, maxAniso));
 
   // 11. Italian Calacatta Gold-Veined Marble (TV feature walls, dining & coffee tables, vanities)
-  const [cmC, cmCtx] = makeCanvas(512, 512);
+  const [cmC, cmCtx] = makeCanvas(512, 512, HI);
   cmCtx.fillStyle = '#faf8f4';
   cmCtx.fillRect(0, 0, 512, 512);
   const rand9 = mulberry32(909);
@@ -341,8 +352,8 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
   const calacattaMarbleColor = track(finalizeTexture(cmC, true, 1, 1, maxAniso));
 
   // 12. Architectural Vertical Fluted Oak Wall Slats (Color + Deep Groove Bump)
-  const [foC, foCtx] = makeCanvas(512, 256);
-  const [foB, fobCtx] = makeCanvas(512, 256);
+  const [foC, foCtx] = makeCanvas(512, 256, HI);
+  const [foB, fobCtx] = makeCanvas(512, 256, HI);
   const slatCount = 32;
   const slatW = 512 / slatCount;
   for (let i = 0; i < slatCount; i++) {
@@ -366,10 +377,10 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
   const flutedOakBump = track(finalizeTexture(foB, false, 2, 1, maxAniso));
 
   // 13. Woven Geometric Designer Area Rug (Ivory / Warm Greige Chevron)
-  const [rgC, rgCtx] = makeCanvas(512, 512);
+  const [rgC, rgCtx] = makeCanvas(512, 512, HI);
   rgCtx.fillStyle = '#e5ded2';
   rgCtx.fillRect(0, 0, 512, 512);
-  rgCtx.strokeStyle = 'rgba(130, 120, 108, 0.26)';
+  rgCtx.strokeStyle = 'rgba(130, 120, 108, 0.11)';
   rgCtx.lineWidth = 3;
   for (let y = -64; y < 576; y += 32) {
     rgCtx.beginPath();
@@ -381,13 +392,13 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
     rgCtx.stroke();
   }
   // Subtle woven border frame
-  rgCtx.strokeStyle = 'rgba(92, 108, 104, 0.35)';
+  rgCtx.strokeStyle = 'rgba(92, 108, 104, 0.23)';
   rgCtx.lineWidth = 14;
   rgCtx.strokeRect(20, 20, 472, 472);
   const designerRugColor = track(finalizeTexture(rgC, true, 1, 1, maxAniso));
 
   // 14. Curated Framed Canvas Artwork 1 (Warm Abstract Sahyadri Horizon)
-  const [a1C, a1Ctx] = makeCanvas(256, 320);
+  const [a1C, a1Ctx] = makeCanvas(256, 320, HI);
   a1Ctx.fillStyle = '#f4efe6';
   a1Ctx.fillRect(0, 0, 256, 320);
   a1Ctx.fillStyle = '#d9b583';
@@ -412,7 +423,7 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
   const artCanvas1 = track(finalizeTexture(a1C, true, 1, 1, maxAniso));
 
   // 15. Curated Framed Canvas Artwork 2 (Minimalist Architectural Arches)
-  const [a2C, a2Ctx] = makeCanvas(256, 320);
+  const [a2C, a2Ctx] = makeCanvas(256, 320, HI);
   a2Ctx.fillStyle = '#f2ede3';
   a2Ctx.fillRect(0, 0, 256, 320);
   a2Ctx.fillStyle = '#385756';
@@ -432,7 +443,7 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
   const artCanvas2 = track(finalizeTexture(a2C, true, 1, 1, maxAniso));
 
   // 16. Ambient OLED TV Gallery Display (Serene Karjat Sunset Landscape)
-  const [tvC, tvCtx] = makeCanvas(512, 288);
+  const [tvC, tvCtx] = makeCanvas(512, 288, HI);
   const tvGrad = tvCtx.createLinearGradient(0, 0, 0, 288);
   tvGrad.addColorStop(0, '#1e3550');
   tvGrad.addColorStop(0.55, '#5b7c96');

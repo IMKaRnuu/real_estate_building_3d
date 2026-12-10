@@ -10,6 +10,10 @@ import {
   GROUND_ROOMS,
   TYPICAL_CORE_RECTS,
 } from '../data/buildingSpec';
+import { collectFurnitureBounds, walkFootprints } from './roomNavigation';
+import { bedroomLayout } from './interiors/bedroomLayout';
+import { dressWindows } from './interiors/apartmentLounge';
+import { createDollhouseWalls } from './dollhouseWalls';
 import { MaterialLibrary } from './materialLibrary';
 import { mergeStaticMeshesInGroup } from './geometryBatcher';
 import {
@@ -31,6 +35,9 @@ export type { WallCollider };
 export interface FloorPlateRig {
   root: THREE.Group;
   clickTargets: THREE.Object3D[];
+  focusFurniture: (flatId: number | null) => void;
+  getCameraBounds: (flatId: number) => THREE.Box3[];
+  updateDollhouse: (eye: THREE.Vector3, target: THREE.Vector3) => boolean;
   getActiveColliders: () => WallCollider[];
   configureState: (
     floorNum: number,
@@ -51,9 +58,12 @@ function buildFlatGroup(
   cutCapsList: THREE.Object3D[],
   ceilingDecorsList: THREE.Object3D[],
   clickTargets: THREE.Object3D[]
-): { group: THREE.Group; colliders: WallCollider[] } {
+) {
   const group = new THREE.Group();
   group.name = `FlatUnit_${flat.id}`;
+  const furnishings = new THREE.Group();
+  furnishings.name = `Furnishings_${flat.id}`;
+  group.add(furnishings);
   const colliders: WallCollider[] = [];
   const isShowroom = flat.id === 1;
   const flatClickSet = new Set<THREE.Object3D>();
@@ -85,6 +95,13 @@ function buildFlatGroup(
         : mats.vitrifiedFloor;
 
     const tile = addBox(group, rw, 0.06, rd, rx, -0.02, rz, floorMat, false, true);
+    if (floorMat === mats.vitrifiedFloor) {
+      const pos = tile.geometry.attributes.position;
+      const uv = tile.geometry.attributes.uv;
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, (rx + pos.getX(i)) / 3.6, (rz + pos.getZ(i)) / 3.6);
+      }
+    }
     tile.userData.flatId = flat.id;
     tile.userData.roomId = room.id;
     tile.userData.roomLabel = room.label;
@@ -96,36 +113,50 @@ function buildFlatGroup(
     addBox(group, rw + 0.02, 0.12, rd + 0.02, rx, -0.11, rz, mats.cutWallCap, false, false);
 
     // Delegate furnishing to clean modular ES space builders
-    const opts = { ceilingGroup, ceilingHeight: WALL_H_TYPICAL, isShowroom };
+    const opts = { flat, ceilingGroup, ceilingHeight: WALL_H_TYPICAL, isShowroom };
     if (room.kind === 'living') {
-      group.add(createLivingDining(room, mats, opts));
+      furnishings.add(createLivingDining(room, mats, opts));
     } else if (room.kind === 'kitchen') {
-      group.add(createKitchen(room, mats, opts));
-    } else if (room.kind === 'bedroom') {
-      group.add(createBedroom(room, mats, { ...opts, isMaster: false }));
-    } else if (room.kind === 'master') {
-      group.add(createBedroom(room, mats, { ...opts, isMaster: true }));
+      furnishings.add(createKitchen(room, mats, opts));
+    } else if (room.kind === 'bedroom' || room.kind === 'master') {
+      if (Math.min(rd,rw) >= 2.15) dressWindows(furnishings, flat, room, mats);
     } else if (room.kind === 'bathroom') {
-      group.add(createBathroom(room, mats, opts));
+      furnishings.add(createBathroom(room, mats, opts));
     } else if (room.kind === 'balcony') {
-      group.add(createBalconyOrTerrace(room, mats));
+      furnishings.add(createBalconyOrTerrace(room, mats));
     }
   }
 
   // 2. Explicit Architectural Partition & Exterior Walls (with skirting, thresholds, doors, windows & cut-caps)
+  const walls = new THREE.Group();
+  walls.name = `Partitions_${flat.id}`;
+  group.add(walls);
   for (const wall of flat.walls) {
-    buildWallSegment(group, cutCapsGroup, colliders, wall, WALL_H_TYPICAL, mats);
+    buildWallSegment(walls, cutCapsGroup, colliders, wall, WALL_H_TYPICAL, mats);
   }
 
   // Batch static flat meshes per material while preserving interactive floor tiles & toggleable sub-groups
+  const wallBounds = collectFurnitureBounds(walls);
+  const obstacles = [...wallBounds, ...collectFurnitureBounds(furnishings)];
+  for (const room of flat.rooms.filter(r => r.kind === 'bedroom' || r.kind === 'master')) {
+    bedroomLayout(room, flat, obstacles);
+    const bedroom = createBedroom(room, mats, {flat, ceilingGroup, ceilingHeight:WALL_H_TYPICAL, isShowroom});
+    furnishings.add(bedroom);
+    obstacles.push(...collectFurnitureBounds(bedroom));
+  }
+  const furnitureBounds = collectFurnitureBounds(furnishings);
+  colliders.push(...walkFootprints(furnitureBounds));
+  const cameraBounds = [...furnitureBounds, ...wallBounds, ...collectFurnitureBounds(ceilingGroup)];
+  mergeStaticMeshesInGroup(walls);
+  mergeStaticMeshesInGroup(furnishings);
   mergeStaticMeshesInGroup(ceilingGroup);
   mergeStaticMeshesInGroup(cutCapsGroup);
   mergeStaticMeshesInGroup(group, {
-    excludeRoots: [ceilingGroup, cutCapsGroup],
+    excludeRoots: [ceilingGroup, cutCapsGroup, furnishings, walls],
     excludeObjects: flatClickSet,
   });
 
-  return { group, colliders };
+  return { group, colliders, cameraBounds };
 }
 
 // ============================================================================
@@ -343,11 +374,15 @@ export function createFloorPlate(mats: MaterialLibrary): FloorPlateRig {
   const typicalRoot = new THREE.Group();
   const flatGroups = new Map<number, THREE.Group>();
   const flatColliders = new Map<number, WallCollider[]>();
+  const cameraBoxes = new Map<number, THREE.Box3[]>();
+  const dollhouses = new Map<number, ReturnType<typeof createDollhouseWalls>>();
+  let cutaway: ReturnType<typeof createDollhouseWalls> | undefined;
   const flatCenters = new Map<number, THREE.Vector3>();
 
   for (const flat of FLATS) {
-    const { group, colliders } = buildFlatGroup(flat, mats, cutCapsList, ceilingDecorsList, clickTargets);
+    const { group, colliders, cameraBounds } = buildFlatGroup(flat, mats, cutCapsList, ceilingDecorsList, clickTargets);
     flatGroups.set(flat.id, group);
+    cameraBoxes.set(flat.id,cameraBounds);
     flatColliders.set(flat.id, colliders);
     flatCenters.set(
       flat.id,
@@ -388,6 +423,8 @@ export function createFloorPlate(mats: MaterialLibrary): FloorPlateRig {
     false,
     false
   );
+
+  typicalCeiling.castShadow = true;
 
   // Soft neutral interior fill lights (warm-white 0xfff6ea)
   const interiorLights = new THREE.Group();
@@ -442,6 +479,16 @@ export function createFloorPlate(mats: MaterialLibrary): FloorPlateRig {
   groundGroup.visible = false;
   root.add(groundGroup);
 
+  const furnitureGroups = Array.from(flatGroups, ([id, group]) => ({ id, furniture: group.getObjectByName(`Furnishings_${id}`)! }));
+  let focused: number | null = null;
+  let floorFillEnabled = false;
+  function focusFurniture(flatId: number | null) {
+    if (flatId === focused) return;
+    focused = flatId;
+    interiorLights.visible = floorFillEnabled && flatId === null;
+    for (const {id, furniture} of furnitureGroups) furniture.visible = flatId === null || flatId === id;
+  }
+
   let activeFloorNum = 6;
   let activeIsoFlat: number | null = null;
   let cachedActiveColliders: WallCollider[] = [];
@@ -473,6 +520,13 @@ export function createFloorPlate(mats: MaterialLibrary): FloorPlateRig {
     isolatedFlatId: number | null,
     enableInteriorLights = true
   ) {
+    if (cutaway && activeIsoFlat !== null) {
+      flatGroups.get(activeIsoFlat)!.getObjectByName(`Partitions_${activeIsoFlat}`)!.visible = true;
+      cutaway.root.visible = false;
+      cutaway = undefined;
+    }
+    floorFillEnabled = enableInteriorLights && isolatedFlatId === null;
+    focusFurniture(null);
     activeFloorNum = floorNum;
     activeIsoFlat = isolatedFlatId;
     root.position.y = getFloorBaseY(floorNum);
@@ -487,6 +541,19 @@ export function createFloorPlate(mats: MaterialLibrary): FloorPlateRig {
     }
 
     if (isolatedFlatId !== null) {
+      if (!ceilingVisible) {
+        const group = flatGroups.get(isolatedFlatId)!;
+        cutaway = dollhouses.get(isolatedFlatId);
+        if (!cutaway) {
+          cutaway = createDollhouseWalls(FLATS.find(f => f.id === isolatedFlatId)!, mats);
+          dollhouses.set(isolatedFlatId, cutaway);
+          // Keep the alternate partitions outside the cloned showroom model.
+          typicalRoot.add(cutaway.root);
+        }
+        group.getObjectByName(`Partitions_${isolatedFlatId}`)!.visible = false;
+        group.getObjectByName(`CutCaps_${isolatedFlatId}`)!.visible = false;
+        cutaway.root.visible = true;
+      }
       groundGroup.visible = false;
       firstOfficeGroup.visible = false;
       typicalRoot.visible = true;
@@ -544,12 +611,16 @@ export function createFloorPlate(mats: MaterialLibrary): FloorPlateRig {
   return {
     root,
     clickTargets,
+    focusFurniture,
+    getCameraBounds: id => cameraBoxes.get(id) ?? [],
+    updateDollhouse: (eye,target) => cutaway?.update(eye,target) ?? false,
     getActiveColliders,
     configureState,
     getFlatCenterMeters,
     dispose() {
       root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
+          if (obj instanceof THREE.InstancedMesh) obj.dispose();
           (obj as THREE.Mesh).geometry.dispose();
         }
       });

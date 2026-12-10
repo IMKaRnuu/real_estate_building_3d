@@ -4,9 +4,11 @@ import {
   FLATS,
   FT,
   getFloorBaseY,
+  getFlatUnitLabel,
   SunPresetId,
   ViewMode,
 } from '../data/buildingSpec';
+import { loungeView } from './interiors/apartmentLounge';
 import { FocalLengthMm, GajvakraScene } from './GajvakraScene';
 
 export interface DemoChapter {
@@ -69,18 +71,27 @@ function lerp3(
   return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
 }
 
-const FLOOR10_EYE_Y = getFloorBaseY(10) + BUILDING.eyeHeight;
 const FLOOR10_BASE_Y = getFloorBaseY(10);
 const FLOOR1_BASE_Y = getFloorBaseY(1);
 const UNIT1_CENTER_X = -30.25 * FT;
 const UNIT1_CENTER_Z = 1.75 * FT;
+const suite = FLATS.find(flat => flat.id === 8)!;
+const suiteView = loungeView(suite, suite.rooms.find(room => room.kind === 'living')!);
+
+function walkShot(floor: number, eye: [number,number,number], end: [number,number,number],
+  target: [number,number,number], t: number): ReturnType<DemoChapter['evalCamera']> {
+  const eyeY = getFloorBaseY(floor) + BUILDING.eyeHeight;
+  const [x,y,z] = lerp3(eye,end,smoothstep(t));
+  return {pos: [x * FT, eyeY + y, z * FT],
+    look: [target[0] * FT, eyeY + target[1], target[2] * FT]};
+}
 
 export const DEMO_CHAPTERS: DemoChapter[] = [
   {
     id: 'hero-orbit',
     index: 1,
     title: 'Gajvakra Heights, Karjat',
-    subtitle: 'Ground + 12 Classical Neoclassical Tower · RERA A51700004111',
+    subtitle: 'Ground + 12 · Neoclassical Tower · RERA A51700004111',
     startSec: 0,
     endSec: 5.5,
     mode: 'exterior',
@@ -91,8 +102,8 @@ export const DEMO_CHAPTERS: DemoChapter[] = [
     showMeasurements: false,
     evalCamera: (t) => {
       const e = smoothstep(t);
-      const angle = lerp(-0.68, 0.42, e);
-      const radius = lerp(68, 56, e);
+      const angle = lerp(-0.58, -0.26, e);
+      const radius = lerp(104, 93, e);
       const y = lerp(22, 31, e);
       return {
         pos: [Math.sin(angle) * radius, y, Math.cos(angle) * radius],
@@ -195,62 +206,52 @@ export const DEMO_CHAPTERS: DemoChapter[] = [
     },
   },
   {
-    id: 'walk-living-kitchen',
+    id: 'walk-living',
     index: 6,
-    title: "5'6\" Human-Eye Walkthrough · Living & Kitchen",
-    subtitle: "Living (17'9\" × 9'10\") → Modular Kitchen (12'10\" × 7'11\") · Live Mini-Map",
-    startSec: 23.5,
-    endSec: 29.0,
-    mode: 'walkthrough',
-    floorNum: 10,
-    flatId: 1,
-    sunPreset: 'golden',
-    focalMm: 24,
-    showMeasurements: false,
-    evalCamera: (t) => {
-      const e = smoothstep(t);
-      const px = lerp(-40.0, -24.2, e) * FT;
-      const pz = lerp(-8.1, -8.2, e) * FT;
-      const lx = lerp(-26.0, -14.0, e) * FT;
-      const lz = lerp(-7.8, -9.6, e) * FT;
-      return {
-        pos: [px, FLOOR10_EYE_Y, pz],
-        look: [lx, FLOOR10_EYE_Y - 0.08, lz],
-      };
-    },
+    title: 'Flat 1001 · Living & Dining',
+    subtitle: 'A west-facing lounge opening onto the Karjat hills',
+    startSec: 23.5, endSec: 28,
+    mode: 'walkthrough', floorNum: 10, flatId: 1, sunPreset: 'golden', focalMm: 24, showMeasurements: false,
+    evalCamera: t => walkShot(10, [-26.65,-0.08,-10.05], [-28.5,-0.17,-10.5], [-38.1,-0.61,-7.65], t),
   },
   {
-    id: 'walk-master-balcony',
+    id: 'walk-kitchen',
     index: 7,
-    title: 'Master Bedroom & Sahyadri Balcony View',
-    subtitle: "Master Suite (13'9\" × 9'0\") · Open Layout & 2'6\" Attached Terrace",
-    startSec: 29.0,
-    endSec: 34.0,
-    mode: 'walkthrough',
-    floorNum: 10,
-    flatId: 1,
-    sunPreset: 'golden',
-    focalMm: 24,
-    showMeasurements: false,
-    evalCamera: (t) => {
-      const e = smoothstep(t);
-      const px = lerp(-32.4, -43.0, e) * FT;
-      const pz = lerp(11.1, 10.6, e) * FT;
-      const lx = lerp(-44.0, -64.0, e) * FT;
-      const lz = lerp(11.6, 8.2, e) * FT;
-      return {
-        pos: [px, FLOOR10_EYE_Y, pz],
-        look: [lx, FLOOR10_EYE_Y - 0.06, lz],
-      };
+    title: 'Flat 1001 · Modular Kitchen',
+    subtitle: 'Walnut joinery, granite worktops and warm task lighting',
+    startSec: 28, endSec: 32,
+    mode: 'walkthrough', floorNum: 10, flatId: 1, sunPreset: 'noon', focalMm: 24, showMeasurements: false,
+    evalCamera: t => walkShot(10, [-24.2,-0.07,-5.8], [-22.5,-0.13,-5.8], [-17.2,-0.50,-11.4], t),
+  },
+  {
+    id: 'walk-master',
+    index: 8,
+    title: 'Flat 1001 · Primary Suite',
+    subtitle: 'Layered linen, a fluted oak headboard and terrace light',
+    startSec: 32, endSec: 36.5,
+    mode: 'walkthrough', floorNum: 10, flatId: 1, sunPreset: 'golden', focalMm: 24, showMeasurements: false,
+    evalCamera: t => walkShot(10, [-32.9,-0.06,13.6], [-34.3,-0.12,13.9], [-40.6,-0.57,8.3], t),
+  },
+  {
+    id: 'walk-grand-lounge',
+    index: 9,
+    title: 'Flat 908 · Three-Bedroom Residence',
+    subtitle: 'Evening light in the lounge and dining room',
+    startSec: 36.5, endSec: 41.5,
+    mode: 'walkthrough', floorNum: 9, flatId: 8, sunPreset: 'dusk', focalMm: 24, showMeasurements: false,
+    evalCamera: t => {
+      const {eye, target} = suiteView;
+      return walkShot(9, [eye.x,0,eye.z],
+        [lerp(eye.x,target.x,0.09),-0.06,lerp(eye.z,target.z,0.09)], [target.x,-0.61,target.z],t);
     },
   },
   {
     id: 'dusk-finale',
-    index: 8,
+    index: 10,
     title: 'Gajvakra Heights · Interactive 3D Experience',
-    subtitle: 'Karjat Dusk Illumination · Explore Any Floor, Isometric & Walk 5\'6"',
-    startSec: 34.0,
-    endSec: 38.5,
+    subtitle: 'Karjat at dusk',
+    startSec: 41.5,
+    endSec: 46,
     mode: 'exterior',
     floorNum: 10,
     flatId: 1,
@@ -259,8 +260,8 @@ export const DEMO_CHAPTERS: DemoChapter[] = [
     showMeasurements: false,
     evalCamera: (t) => {
       const e = smoothstep(t);
-      const angle = lerp(-0.55, 0.28, e);
-      const r = lerp(52, 66, e);
+      const angle = lerp(-0.55, -0.22, e);
+      const r = lerp(77, 102, e);
       return {
         pos: [Math.sin(angle) * r, lerp(36, 26, e), Math.cos(angle) * r],
         look: [0, lerp(34, 22, e), 0],
@@ -370,8 +371,9 @@ export class DemoDirector {
     }
     const isMobile =
       window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 760;
-    const width = isMobile ? 960 : 1280;
-    const height = isMobile ? 540 : 720;
+    const fullHD = !isMobile && window.innerWidth >= 1920 && window.innerHeight >= 1080;
+    const width = fullHD ? 1920 : isMobile ? 960 : 1280;
+    const height = width * 9 / 16;
 
     const c = document.createElement('canvas');
     c.width = width;
@@ -389,7 +391,7 @@ export class DemoDirector {
 
     try {
       const stream = c.captureStream(30);
-      const opts: MediaRecorderOptions = { videoBitsPerSecond: isMobile ? 3_200_000 : 5_500_000 };
+      const opts: MediaRecorderOptions = { videoBitsPerSecond: fullHD ? 9_000_000 : isMobile ? 3_200_000 : 5_500_000 };
       if (picked.mimeType) opts.mimeType = picked.mimeType;
       const rec = new MediaRecorder(stream, opts);
       rec.ondataavailable = (ev) => {
@@ -564,7 +566,7 @@ export class DemoDirector {
 
     // Draw PUBG-style live top-right navigation mini-map directly into video during Walkthrough chapters
     if (ch.mode === 'walkthrough') {
-      this.drawVideoMinimap(ctx, outW, scale);
+      this.drawVideoMinimap(ctx, outW, scale, ch);
     }
 
     // Subtle cinema lower scrim for 4.5:1+ caption readability
@@ -600,7 +602,7 @@ export class DemoDirector {
     ctx.fillStyle = '#E7BC86';
     ctx.font = `600 ${Math.round(12 * scale)}px "Google Sans Code", monospace`;
     ctx.fillText(
-      `0${ch.index} / 0${DEMO_CHAPTERS.length}   ·   LIVE 3D WALKTHROUGH DEMO`,
+      `${String(ch.index).padStart(2, '0')} / ${DEMO_CHAPTERS.length}   ·   LIVE 3D WALKTHROUGH DEMO`,
       padX,
       baseY - 46 * scale
     );
@@ -621,8 +623,8 @@ export class DemoDirector {
     ctx.fillRect(0, outH - 4 * scale, outW * progress, 4 * scale);
   }
 
-  private drawVideoMinimap(ctx: CanvasRenderingContext2D, outW: number, scale: number) {
-    const flat = FLATS[0]; // Flat 1001
+  private drawVideoMinimap(ctx: CanvasRenderingContext2D, outW: number, scale: number, ch: DemoChapter) {
+    const flat = FLATS.find(f => f.id === ch.flatId)!;
     const boxW = 196 * scale;
     const headerH = 26 * scale;
     const footerH = 42 * scale;
@@ -654,7 +656,7 @@ export class DemoDirector {
     ctx.textAlign = 'right';
     ctx.fillStyle = 'rgba(214, 211, 201, 0.72)';
     ctx.font = `500 ${Math.round(10 * scale)}px "Google Sans", sans-serif`;
-    ctx.fillText('FLAT 1001', x0 + boxW - 10 * scale, y0 + headerH / 2);
+    ctx.fillText(`FLAT ${getFlatUnitLabel(ch.floorNum, ch.flatId)}`, x0 + boxW - 10 * scale, y0 + headerH / 2);
 
     // Map viewport transform
     const mapY = y0 + headerH;
@@ -672,7 +674,7 @@ export class DemoDirector {
     const toPxX = (ftX: number) => x0 + ((ftX - minX) / sideFt) * mapSize;
     const toPxY = (ftZ: number) => mapY + ((ftZ - minZ) / sideFt) * mapSize;
 
-    const hit = findRoomAtFt(10, this.livePose.xFt, this.livePose.zFt);
+    const hit = findRoomAtFt(ch.floorNum, this.livePose.xFt, this.livePose.zFt);
 
     // Draw flat rooms
     for (const r of flat.rooms) {

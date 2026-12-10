@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-import { FT, RoomRect } from '../../data/buildingSpec';
+import { RoomRect } from '../../data/buildingSpec';
+import { bedroomLayout } from './bedroomLayout';
+import { bedRunner, scatterCushion } from './upholstery';
 import { MaterialLibrary } from '../materialLibrary';
 import {
   addBox,
   addCylinder,
   addFramedArt,
-  addIndoorPlant,
   addRoomFalseCeiling,
   RoomBuilderOptions,
   WALL_H_TYPICAL,
@@ -52,31 +53,38 @@ export function createBedroom(
   materials: MaterialLibrary,
   options: RoomBuilderOptions
 ): THREE.Group {
-  const g = new THREE.Group();
-  g.name = `Bedroom_${roomSpec.id}`;
-
+  const root = new THREE.Group();
+  root.name = `Bedroom_${roomSpec.id}`;
   const ceilY = options.ceilingHeight ?? WALL_H_TYPICAL;
   const isMaster = options.isMaster ?? roomSpec.kind === 'master';
-  const cx = ((roomSpec.x1 + roomSpec.x2) / 2) * FT;
-  const cz = ((roomSpec.z1 + roomSpec.z2) / 2) * FT;
-  const wM = (roomSpec.x2 - roomSpec.x1) * FT;
-  const dM = (roomSpec.z2 - roomSpec.z1) * FT;
-
+  const {width:wM,depth:dM,bedW,bedL,bx,bz,rail,point,angle,wallBed,aisleSide} = bedroomLayout(roomSpec,options.flat);
   addRoomFalseCeiling(options.ceilingGroup, roomSpec, ceilY, true, materials);
-
-  const bedW = Math.min(isMaster ? 1.84 : 1.56, wM * 0.52);
-  const bedL = Math.min(2.0, dM * 0.66);
-  const bx = cx - 0.14;
-  // Pull headboard cleanly near the North wall so ample circulation remains in front of the South wardrobe
-  const bz = roomSpec.z1 * FT + bedL / 2 + 0.24;
+  if (wallBed) {
+    // A horizontal fold-down single leaves the route to the window open in daytime.
+    const cabinet = new THREE.Group();
+    cabinet.name = 'Fold-down single bed (closed)';
+    cabinet.position.set(wallBed.x, 0.01, wallBed.z);
+    cabinet.rotation.y = wallBed.angle;
+    root.add(cabinet);
+    addBox(cabinet, 2.12, 1.16, 0.34, 0, 0.58, 0.28, materials.teakWood, true);
+    addBox(cabinet, 2.05, 1.05, 0.024, 0, 0.595, 0.462, materials.flutedOak, true);
+    addBox(cabinet, 0.42, 0.025, 0.032, 0, 1.01, 0.49, materials.brassHardware);
+    addFramedArt(cabinet, 0, 1.75, 0.13, 1.18, 0.49, 0, 'landscape', materials);
+    return root;
+  }
+  const g = new THREE.Group();
+  const origin = point(0,0);
+  g.position.set(origin.x,0,origin.z);
+  g.rotation.y = angle;
+  root.add(g);
 
   // Woven Geometric Bedroom Area Rug
-  addBox(g, bedW + 0.86, 0.016, Math.min(dM - 0.5, bedL + 0.45), bx, 0.016, bz + 0.12, materials.designerRug);
+  addBox(g, Math.min(bedW + 0.58, 2 * Math.min(bx, wM-bx) - 0.12), 0.016, Math.min(dM - 0.5, bedL + 0.45), bx, 0.016, bz + 0.12, materials.designerRug);
 
   // Full-Width Architectural Fluted-Oak & Upholstered Headboard Feature Wall + Warm LED Uplight
   const hbZ = bz - bedL / 2 - 0.09;
-  addBox(g, Math.min(wM - 0.4, bedW + 0.94), 2.18, 0.045, bx, 1.12, hbZ, materials.flutedOak, true);
-  addBox(g, Math.min(wM - 0.38, bedW + 0.96), 0.025, 0.03, bx, 2.22, hbZ + 0.01, materials.coveLedWarm, false, false);
+  addBox(g, Math.min(2*Math.min(bx,wM-bx)-0.12, bedW + 0.94), 2.18, 0.045, bx, 1.12, hbZ, materials.flutedOak, true);
+  addBox(g, Math.min(2*Math.min(bx,wM-bx)-0.10, bedW + 0.96), 0.025, 0.03, bx, 2.22, hbZ + 0.01, materials.coveLedWarm, false, false);
   addBox(g, 0.025, 2.18, 0.052, bx - (bedW / 2 + 0.12), 1.12, hbZ + 0.005, materials.brassHardware);
   addBox(g, 0.025, 2.18, 0.052, bx + (bedW / 2 + 0.12), 1.12, hbZ + 0.005, materials.brassHardware);
   addBox(
@@ -91,34 +99,32 @@ export function createBedroom(
   );
 
   // Plush Multi-Part Platform Bed (Teak Plinth, Cotton Mattress, Folded Duvet, 4 Pillows, Lumbar Bolster)
-  addBox(g, bedW + 0.1, 0.26, bedL + 0.1, bx, 0.13, bz, materials.teakWood, true);
+  addBox(g, bedW + rail*2, 0.26, bedL + rail*2, bx, 0.13, bz, materials.teakWood, true);
   addBox(g, bedW, 0.24, bedL, bx, 0.38, bz, materials.bedLinen, true);
-  // Folded duvet/blanket runner across foot of mattress
-  addBox(
-    g,
-    bedW + 0.05,
-    0.07,
-    bedL * 0.46,
-    bx,
-    0.51,
-    bz + bedL * 0.24,
-    isMaster ? materials.velvetTeal : materials.bedBlanket
-  );
-  // Layered sleeping pillows + accent lumbar bolster
-  for (const px of [-bedW * 0.24, bedW * 0.24]) {
-    addBox(g, bedW * 0.4, 0.14, 0.42, bx + px, 0.55, bz - bedL / 2 + 0.29, materials.bedLinen);
-    addBox(g, bedW * 0.34, 0.14, 0.26, bx + px, 0.59, bz - bedL / 2 + 0.47, materials.sofaFabric);
+  const duvet = scatterCushion(bedW + 0.035, 0.115, bedL * 0.75, materials.bedLinen);
+  duvet.position.set(bx, 0.494, bz + bedL * 0.12);
+  g.add(duvet);
+  const runner = bedRunner(bedW, bedL * 0.31, isMaster ? materials.velvetTeal : materials.bedBlanket);
+  runner.position.set(bx, 0.55, bz + bedL * 0.27);
+  g.add(runner);
+  for (const side of [-1,1]) {
+    const pillow = scatterCushion(bedW * 0.43, 0.24, 0.40, materials.bedLinen);
+    pillow.position.set(bx + side * bedW * 0.235, 0.605, bz - bedL / 2 + 0.25);
+    pillow.rotation.set(-0.46, side * 0.04, 0);
+    g.add(pillow);
   }
-  addBox(g, bedW * 0.32, 0.15, 0.15, bx, 0.57, bz - bedL / 2 + 0.62, materials.cushionAccent);
+  const lumbar = scatterCushion(bedW * 0.49, 0.22, 0.20, materials.cushionAccent);
+  lumbar.position.set(bx, 0.59, bz - bedL / 2 + 0.48);
+  g.add(lumbar);
 
   // Framed Artwork centered above headboard
-  addFramedArt(g, bx, 1.66, hbZ + 0.04, 0.72, 0.58, 0, isMaster ? 1 : 2, materials);
+  addFramedArt(g, bx, 1.66, hbZ + 0.04, 0.72, 0.58, 0, isMaster ? 'landscape' : 2, materials);
 
   // Twin Floating Walnut Nightstands + Calacatta Tops + Sculptural Brass Bedside Lamps
   for (const side of [-1, 1]) {
     const nx = bx + side * (bedW / 2 + 0.29);
     const nz = bz - bedL / 2 + 0.2;
-    if (nx > roomSpec.x1 * FT + 0.28 && nx < roomSpec.x2 * FT - 0.28) {
+    if ((side !== aisleSide || Math.abs((side>0 ? wM : 0)-nx)>1.15) && nx > 0.28 && nx < wM - 0.28) {
       addBox(g, 0.42, 0.24, 0.36, nx, 0.42, nz, materials.teakWood, true);
       addBox(g, 0.43, 0.02, 0.37, nx, 0.545, nz, materials.calacattaMarble);
       addCylinder(g, 0.052, 0.072, 0.16, 10, nx, 0.63, nz, materials.brassHardware);
@@ -126,48 +132,17 @@ export function createBedroom(
     }
   }
 
-  // Sliding Floor-to-Ceiling Wardrobe Cabinet tucked flush along the South wall with clear walkway
-  const southGapM = roomSpec.z2 * FT - (bz + bedL / 2);
-  if (wM >= 2.6 && southGapM >= 0.72) {
-    const wardW = Math.min(isMaster ? 1.54 : 1.38, wM * 0.4);
-    const wardD = Math.min(0.54, southGapM * 0.52);
-    const wardX = options.isShowroom && isMaster ? roomSpec.x2 * FT - wardW / 2 - 0.26 : cx + wM * 0.16;
-    const clampedWardX = Math.max(
-      roomSpec.x1 * FT + wardW / 2 + 0.24,
-      Math.min(roomSpec.x2 * FT - wardW / 2 - 0.22, wardX)
-    );
-    addSlidingWardrobe(
-      g,
-      clampedWardX,
-      roomSpec.z2 * FT - wardD / 2 - 0.08,
-      wardW,
-      wardD,
-      Math.min(2.28, ceilY - 0.22),
-      materials
-    );
+  // Full-depth cabinetry goes into a real pocket beside the headboard or beyond the foot aisle.
+  const footGap = dM - (bz + bedL / 2 + rail);
+  const leftPocket = bx - bedW / 2 - 0.62;
+  if (footGap >= 1.67) {
+    addSlidingWardrobe(g, wM - 0.84, dM - 0.38, 1.36, 0.56, 2.23, materials);
+  } else if (aisleSide > 0 && leftPocket >= 0.65) {
+    const wardrobe = new THREE.Group();
+    wardrobe.position.set(0.11 + leftPocket/2, 0, 0.39);
+    wardrobe.rotation.y = Math.PI;
+    addSlidingWardrobe(wardrobe, 0, 0, leftPocket, 0.56, 2.23, materials);
+    g.add(wardrobe);
   }
-
-  // Flagship Master Suite Dressing Vanity, Backlit Circular Mirror, Ottoman, Curtains & Planter
-  if (options.isShowroom && isMaster) {
-    const vanX = roomSpec.x1 * FT + 1.18;
-    const vanZ = roomSpec.z2 * FT - 0.26;
-    addBox(g, 0.96, 0.08, 0.4, vanX, 0.74, vanZ, materials.calacattaMarble, true);
-    const mirGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.02, 18), materials.coveLedWarm);
-    mirGlow.rotation.x = Math.PI / 2;
-    mirGlow.position.set(vanX, 1.36, roomSpec.z2 * FT - 0.09);
-    const mirFace = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.29, 0.025, 18), materials.mirrorGlass);
-    mirFace.rotation.x = Math.PI / 2;
-    mirFace.position.set(vanX, 1.36, roomSpec.z2 * FT - 0.11);
-    const stool = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.17, 0.42, 12), materials.velvetTeal);
-    stool.position.set(vanX, 0.21, vanZ - 0.36);
-    g.add(mirGlow, mirFace, stool);
-
-    addBox(g, 0.08, 2.34, 0.36, roomSpec.x1 * FT + 0.14, 1.18, roomSpec.z1 * FT + 0.3, materials.sheerCurtain);
-    addBox(g, 0.08, 2.34, 0.36, roomSpec.x1 * FT + 0.14, 1.18, roomSpec.z2 * FT - 0.3, materials.sheerCurtain);
-    addIndoorPlant(g, roomSpec.x1 * FT + 0.42, roomSpec.z2 * FT - 0.44, 0.94, materials);
-  } else if (isMaster) {
-    addIndoorPlant(g, roomSpec.x1 * FT + 0.42, roomSpec.z2 * FT - 0.42, 0.9, materials);
-  }
-
-  return g;
+  return root;
 }

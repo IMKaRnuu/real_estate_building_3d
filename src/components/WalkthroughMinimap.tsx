@@ -79,7 +79,8 @@ export const WalkthroughMinimap: React.FC<WalkthroughMinimapProps> = React.memo(
   onOpenFullPlan,
 }) => {
   const [scope, setScope] = useState<'flat' | 'floor'>('flat');
-  const [minimized, setMinimized] = useState<boolean>(false);
+  const [minimized, setMinimized] = useState(() =>
+    window.matchMedia('(max-width: 650px), (pointer: coarse) and (max-height: 540px)').matches);
 
   const playerGroupRef = useRef<SVGGElement | null>(null);
   const trailLineRef = useRef<SVGPolylineElement | null>(null);
@@ -242,6 +243,7 @@ export const WalkthroughMinimap: React.FC<WalkthroughMinimapProps> = React.memo(
         <span className="minimap-compass-chip hud-mono" ref={miniHeadingRef}>
           {initialCompass.cardinal}
         </span>
+        <span className="minimap-pill-label">Map</span>
         <span className="minimap-pill-room">{telemetry.roomLabel}</span>
         {unitNo && <span className="minimap-pill-unit">· Flat {unitNo}</span>}
         <span className="minimap-pill-expand" aria-hidden="true">+</span>

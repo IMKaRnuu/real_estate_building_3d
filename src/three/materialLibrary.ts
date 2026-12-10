@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applyInteriorFinishes } from './cinema/surfaceFinishes';
 import { createProceduralTextures, ProceduralTextureSet } from './proceduralTextures';
 
 export interface MaterialLibrary {
@@ -8,9 +9,11 @@ export interface MaterialLibrary {
   stuccoCream: THREE.MeshStandardMaterial;
   stuccoAccent: THREE.MeshStandardMaterial;
   whiteColumn: THREE.MeshStandardMaterial;
+  litColumn: THREE.MeshStandardMaterial;
   whiteTrim: THREE.MeshStandardMaterial;
   mezzanineGreenGlass: THREE.MeshPhysicalMaterial;
   windowGlass: THREE.MeshPhysicalMaterial;
+  windowInteriors: THREE.MeshStandardMaterial[];
   darkBronze: THREE.MeshStandardMaterial;
   jaliStone: THREE.MeshStandardMaterial;
   retailGlow: THREE.MeshStandardMaterial;
@@ -78,6 +81,7 @@ export interface MaterialLibrary {
   calacattaMarble: THREE.MeshPhysicalMaterial;
   flutedOak: THREE.MeshStandardMaterial;
   designerRug: THREE.MeshStandardMaterial;
+  landscapePrint: THREE.MeshStandardMaterial;
   artFrame1: THREE.MeshStandardMaterial;
   artFrame2: THREE.MeshStandardMaterial;
   tvAmbientScreen: THREE.MeshStandardMaterial;
@@ -89,7 +93,7 @@ export interface MaterialLibrary {
 }
 
 export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): MaterialLibrary {
-  const textures = createProceduralTextures(maxAniso);
+  const textures = createProceduralTextures(maxAniso, isSoftwareGl ? 1 : 2);
   const allMats: THREE.Material[] = [];
   const reg = <T extends THREE.Material>(m: T): T => {
     allMats.push(m);
@@ -120,6 +124,23 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     metalness: 0.04,
   }));
 
+  // Baked vertical falloff for the presentation uplights on the podium and crown.
+  const washCanvas = document.createElement('canvas');
+  washCanvas.width = 8;
+  washCanvas.height = 128;
+  const washContext = washCanvas.getContext('2d')!;
+  const wash = washContext.createLinearGradient(0, 128, 0, 0);
+  wash.addColorStop(0, '#ffffff');
+  wash.addColorStop(0.25, '#afafaf');
+  wash.addColorStop(1, '#171717');
+  washContext.fillStyle = wash;
+  washContext.fillRect(0, 0, 8, 128);
+  const washMap = new THREE.CanvasTexture(washCanvas);
+  washMap.colorSpace = THREE.SRGBColorSpace;
+  const litColumn = reg(whiteColumn.clone());
+  litColumn.emissive.setHex(0xffbf7b);
+  litColumn.emissiveMap = washMap;
+
   const whiteTrim = reg(new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.44,
@@ -143,17 +164,57 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
   // Uses physical clearcoat + studio IBL reflection instead of multi-pass transmission
   // to avoid a second full-scene render pass every frame while keeping crisp architectural glass!
   const windowGlass = reg(new THREE.MeshPhysicalMaterial({
-    color: 0xd4eaf0,
+    ior: 1.5,
+    color: 0x8daab1,
     roughness: 0.05,
     metalness: 0.14,
-    reflectivity: 0.96,
+    reflectivity: 0.5,
     clearcoat: 1.0,
     clearcoatRoughness: 0.04,
     transparent: true,
-    opacity: isSoftwareGl ? 0.34 : 0.38,
+    opacity: isSoftwareGl ? 0.24 : 0.27,
     depthWrite: false,
     envMapIntensity: 1.65,
   }));
+
+  // Repeated facade bays share three baked room finishes. The same luminance
+  // pattern drives the warm interior illumination when the sun goes down.
+  const roomTextures = [0, 1, 2].map(variant => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 192;
+    const ctx = canvas.getContext('2d')!;
+    const room = ctx.createLinearGradient(0, 0, 238, 130);
+    room.addColorStop(0, '#282b29');
+    room.addColorStop(0.64, ['#8c806c', '#565f5a', '#afa28c'][variant]);
+    room.addColorStop(1, '#49463d');
+    ctx.fillStyle = room;
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = 'rgba(26,26,25,0.49)';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(256, 0);
+    ctx.lineTo(210, 39);
+    ctx.lineTo(46, 39);
+    ctx.fill();
+    ctx.fillStyle = '#4a453d';
+    ctx.fillRect(0, 155, 256, 37);
+    // Soft pleats with different draws along the track.
+    const curtainEdges = [46 + variant * 13, 226 - variant * 25];
+    for (let x = 0; x < 256; x++) {
+      if (x > curtainEdges[0] && x < curtainEdges[1]) continue;
+      const v = 132 + Math.round(44 * Math.cos(x * 0.48) + 12 * Math.cos(x * 0.94));
+      ctx.fillStyle = 'rgb(' + v + ',' + (v - 7) + ',' + (v - 19) + ')';
+      ctx.fillRect(x, 0, 1, 184 + 2 * Math.sin(x * 0.48));
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = maxAniso;
+    return texture;
+  });
+  const windowInteriors = roomTextures.map(texture => reg(new THREE.MeshStandardMaterial({
+    map: texture, emissiveMap: texture, emissive: 0xffbc76, roughness: 0.94
+  })));
 
   const darkBronze = reg(new THREE.MeshStandardMaterial({
     color: 0x262422,
@@ -182,13 +243,15 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
   }));
 
   // Interior finishes
-  const vitrifiedFloor = reg(new THREE.MeshStandardMaterial({
+  const vitrifiedFloor = reg(new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: textures.vitrifiedTileColor,
     roughnessMap: textures.vitrifiedTileRough,
     roughness: 0.20,
     metalness: 0.05,
     envMapIntensity: 1.0,
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.29,
   }));
 
   const balconyTile = reg(new THREE.MeshStandardMaterial({
@@ -200,8 +263,8 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
 
   const gypsumWall = reg(new THREE.MeshStandardMaterial({
     color: 0xfbfaf7, // Crisp eggshell white
-    roughness: 0.74,
-    metalness: 0.01,
+    roughness: 0.92,
+    metalness: 0,
   }));
 
   const ceilingWhite = reg(new THREE.MeshStandardMaterial({
@@ -218,13 +281,15 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     metalness: 0.0,
   }));
 
-  const teakWood = reg(new THREE.MeshStandardMaterial({
+  const teakWood = reg(new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: textures.teakWoodColor,
     bumpMap: textures.teakWoodBump,
     bumpScale: 0.008,
     roughness: 0.42,
     metalness: 0.06,
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.29,
   }));
 
   const wardrobeWood = reg(new THREE.MeshStandardMaterial({
@@ -242,12 +307,14 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     clearcoatRoughness: 0.12,
   }));
 
-  const graniteBlack = reg(new THREE.MeshStandardMaterial({
+  const graniteBlack = reg(new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: textures.graniteColor,
     roughness: 0.16,
     metalness: 0.12,
     envMapIntensity: 1.15,
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.29,
   }));
 
   const brushedChrome = reg(new THREE.MeshStandardMaterial({
@@ -271,31 +338,43 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     envMapIntensity: 1.4,
   }));
 
-  const sofaFabric = reg(new THREE.MeshStandardMaterial({
+  const sofaFabric = reg(new THREE.MeshPhysicalMaterial({
     color: 0xe2dbd0,
     map: textures.fabricColor,
     roughness: 0.9,
     metalness: 0.0,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
-  const cushionAccent = reg(new THREE.MeshStandardMaterial({
+  const cushionAccent = reg(new THREE.MeshPhysicalMaterial({
     color: 0x8f5b3c,
     map: textures.fabricColor,
     roughness: 0.88,
     metalness: 0.0,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
-  const bedLinen = reg(new THREE.MeshStandardMaterial({
+  const bedLinen = reg(new THREE.MeshPhysicalMaterial({
     color: 0xf8f6f2,
     roughness: 0.86,
     metalness: 0.0,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
-  const bedBlanket = reg(new THREE.MeshStandardMaterial({
+  const bedBlanket = reg(new THREE.MeshPhysicalMaterial({
     color: 0x6f7f78,
     map: textures.fabricColor,
     roughness: 0.88,
     metalness: 0.0,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
   const bathFloor = reg(new THREE.MeshStandardMaterial({
@@ -320,11 +399,12 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     clearcoatRoughness: 0.1,
   }));
 
-  const mirrorGlass = reg(new THREE.MeshStandardMaterial({
+  const mirrorGlass = reg(new THREE.MeshPhysicalMaterial({
     color: 0xdce4ea,
     roughness: 0.04,
     metalness: 0.96,
     envMapIntensity: 1.5,
+    ior: 1.5,
   }));
 
   const fireCabinetRed = reg(new THREE.MeshStandardMaterial({
@@ -373,7 +453,7 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
   }));
 
   const grassGround = reg(new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: 0xa5ab87,
     map: textures.grassColor,
     roughness: 0.94,
     metalness: 0.0,
@@ -399,7 +479,7 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
   }));
 
   const bougainvilleaPink = reg(new THREE.MeshStandardMaterial({
-    color: 0xc9286e,
+    color: 0x9a496a,
     roughness: 0.76,
     metalness: 0.0,
   }));
@@ -494,11 +574,14 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
   }));
 
   // Designer Interior & 3D Floor Selection Highlight
-  const rugSand = reg(new THREE.MeshStandardMaterial({
+  const rugSand = reg(new THREE.MeshPhysicalMaterial({
     color: 0xd9cfc0,
     map: textures.fabricColor,
     roughness: 0.94,
     metalness: 0.0,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
   const accentWallWood = reg(new THREE.MeshStandardMaterial({
@@ -521,11 +604,14 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     side: THREE.DoubleSide,
   }));
 
-  const velvetTeal = reg(new THREE.MeshStandardMaterial({
+  const velvetTeal = reg(new THREE.MeshPhysicalMaterial({
     color: 0x385e5c,
     map: textures.fabricColor,
     roughness: 0.86,
     metalness: 0.0,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
   const warmLampGlow = reg(new THREE.MeshStandardMaterial({
@@ -536,13 +622,16 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     metalness: 0.0,
   }));
 
-  const sheerCurtain = reg(new THREE.MeshStandardMaterial({
+  const sheerCurtain = reg(new THREE.MeshPhysicalMaterial({
     color: 0xfaf7f0,
     roughness: 0.92,
     metalness: 0.0,
     transparent: true,
     opacity: 0.72,
     side: THREE.DoubleSide,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
   const floorHighlight = reg(new THREE.MeshBasicMaterial({
@@ -555,9 +644,9 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
   const calacattaMarble = reg(new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: textures.calacattaMarbleColor,
-    roughness: 0.14,
+    roughness: 0.36,
     metalness: 0.04,
-    clearcoat: 0.85,
+    clearcoat: 0.30,
     clearcoatRoughness: 0.12,
     envMapIntensity: 1.15,
   }));
@@ -571,11 +660,14 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     metalness: 0.04,
   }));
 
-  const designerRug = reg(new THREE.MeshStandardMaterial({
+  const designerRug = reg(new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: textures.designerRugColor,
     roughness: 0.95,
     metalness: 0.0,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
   const artFrame1 = reg(new THREE.MeshStandardMaterial({
@@ -598,32 +690,40 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     emissive: 0x2a3d4d,
     emissiveMap: textures.tvAmbientColor,
     emissiveIntensity: 0.45,
-    roughness: 0.12,
-    metalness: 0.18,
+    roughness: 0.30,
+    metalness: 0.02,
   }));
 
-  const draperyTaupe = reg(new THREE.MeshStandardMaterial({
+  const draperyTaupe = reg(new THREE.MeshPhysicalMaterial({
     color: 0x9b9081,
     map: textures.fabricColor,
     roughness: 0.9,
     metalness: 0.0,
     side: THREE.DoubleSide,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
-  const towelIvory = reg(new THREE.MeshStandardMaterial({
+  const towelIvory = reg(new THREE.MeshPhysicalMaterial({
     color: 0xf4efe7,
     roughness: 0.94,
     metalness: 0.0,
+    sheen: 0.72,
+    sheenRoughness: 0.79,
+    sheenColor: 0xc9bdaf,
   }));
 
-  return {
+  const library: MaterialLibrary = {
     textures,
     stuccoCream,
     stuccoAccent,
     whiteColumn,
+    litColumn,
     whiteTrim,
     mezzanineGreenGlass,
     windowGlass,
+    windowInteriors,
     darkBronze,
     jaliStone,
     retailGlow,
@@ -683,20 +783,30 @@ export function createMaterialLibrary(maxAniso: number, isSoftwareGl: boolean): 
     calacattaMarble,
     flutedOak,
     designerRug,
+    landscapePrint: reg(new THREE.MeshStandardMaterial({ roughness: 0.91 })),
     artFrame1,
     artFrame2,
     tvAmbientScreen,
     draperyTaupe,
     towelIvory,
     setGlowLevels(interiorGlow: number, lampGlow: number) {
+      litColumn.emissiveIntensity = Math.max(0, lampGlow - 0.2) * 1.3;
+      windowInteriors.forEach((material, index) => {
+        material.emissiveIntensity = Math.max(0, interiorGlow - 0.55) * [1.45, 0.12, 0.75][index];
+      });
       coveLedWarm.emissiveIntensity = 0.75 + interiorGlow * 0.65;
       warmLampGlow.emissiveIntensity = 0.95 + interiorGlow * 0.65;
-      retailGlow.emissiveIntensity = 0.35 + interiorGlow * 0.7;
+      retailGlow.emissiveIntensity = 0.04 + interiorGlow * 0.27;
       streetLampGlow.emissiveIntensity = 0.2 + lampGlow;
     },
     dispose() {
       for (const m of allMats) m.dispose();
+      roomTextures.forEach(texture => texture.dispose());
+      disposeFinishes();
+      washMap.dispose();
       textures.dispose();
     },
   };
+  const disposeFinishes = applyInteriorFinishes(library, maxAniso);
+  return library;
 }

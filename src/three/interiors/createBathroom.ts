@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FT, RoomRect } from '../../data/buildingSpec';
+import { roomWallSpans } from './roomWalls';
 import { MaterialLibrary } from '../materialLibrary';
 import { addBox, addCylinder, RoomBuilderOptions, WALL_H_TYPICAL } from './interiorPrimitives';
 
@@ -28,15 +29,26 @@ export function createBathroom(
   addCylinder(options.ceilingGroup, 0.06, 0.06, 0.02, 10, cx, ceilY - 0.02, cz, materials.warmLampGlow, false, false);
 
   // Full-height ceramic spa tile dado detailing along wet walls
-  addBox(g, Math.max(0.3, wM - 0.14), 2.35, 0.025, cx, 1.18, roomSpec.z1 * FT + 0.09, materials.bathWall);
-  addBox(g, 0.025, 2.35, Math.max(0.3, dM - 0.14), roomSpec.x2 * FT - 0.09, 1.18, cz, materials.bathWall);
+  for (const span of roomWallSpans(options.flat, roomSpec)) {
+    if (span.kind !== 'solid' || (span.angle !== 0 && span.angle !== -Math.PI / 2)) continue;
+    const panel = addBox(g, span.width - 0.012, 2.35, 0.016,
+      span.x + Math.sin(span.angle) * 0.117, 1.185, span.z + Math.cos(span.angle) * 0.117, materials.bathWall);
+    panel.rotation.y = span.angle;
+  }
 
   // 1. Floating Fluted-Oak Vanity + Calacatta Counter + Vessel Washbasin + Chrome Mixer + Backlit Mirror
   const northZ = roomSpec.z1 * FT + 0.26;
   const vanW = Math.min(0.68, wM * 0.64);
   addBox(g, vanW, 0.34, 0.4, cx, 0.65, northZ, materials.flutedOak, true);
   addBox(g, vanW + 0.02, 0.04, 0.42, cx, 0.83, northZ, materials.calacattaMarble);
-  addCylinder(g, 0.18, 0.14, 0.12, 12, cx, 0.91, northZ, materials.ceramicWhite);
+  const basinProfile = [[0,0],[0.103,0],[0.153,0.027],[0.182,0.082],[0.183,0.105],
+    [0.171,0.105],[0.161,0.071],[0.118,0.031],[0.025,0.019],[0,0.019]];
+  const basin = new THREE.Mesh(new THREE.LatheGeometry(basinProfile.map(([r,y]) => new THREE.Vector2(r,y)), 48), materials.ceramicWhite);
+  basin.scale.z = 0.78;
+  basin.position.set(cx, 0.85, northZ + 0.031);
+  basin.castShadow = true;
+  g.add(basin);
+  addCylinder(g, 0.014, 0.014, 0.003, 16, cx, 0.871, northZ + 0.031, materials.brushedChrome);
   addBox(g, 0.028, 0.18, 0.028, cx, 0.96, northZ - 0.15, materials.brushedChrome);
   addBox(g, 0.026, 0.024, 0.1, cx, 1.04, northZ - 0.1, materials.brushedChrome);
   addBox(g, Math.min(0.64, wM * 0.6), 0.82, 0.025, cx, 1.48, roomSpec.z1 * FT + 0.11, materials.coveLedWarm, false, false);
@@ -52,7 +64,13 @@ export function createBathroom(
 
   // 3. Wall-Hung Ceramic WC + Concealed Cistern Ledge + Chrome Dual-Flush Plate
   const wcZ = roomSpec.z2 * FT - 0.52;
-  addBox(g, 0.42, 0.4, 0.56, cx + wM * 0.12, 0.24, wcZ, materials.ceramicWhite, true);
+  const wcProfile = [[0.11,0],[0.14,0.013],[0.17,0.12],[0.211,0.25],[0.213,0.285],
+    [0.20,0.302],[0.165,0.302],[0.158,0.263],[0.118,0.20],[0.053,0.146],[0,0.146]];
+  const wc = new THREE.Mesh(new THREE.LatheGeometry(wcProfile.map(([r,y]) => new THREE.Vector2(r,y)), 40), materials.ceramicWhite);
+  wc.scale.z = 1.42;
+  wc.position.set(cx + wM * 0.12, 0.14, wcZ);
+  wc.castShadow = wc.receiveShadow = true;
+  g.add(wc);
   addBox(g, 0.48, 0.94, 0.16, cx + wM * 0.12, 0.48, roomSpec.z2 * FT - 0.18, materials.ceramicWhite);
   addBox(g, 0.18, 0.1, 0.02, cx + wM * 0.12, 0.84, roomSpec.z2 * FT - 0.27, materials.brushedChrome);
 

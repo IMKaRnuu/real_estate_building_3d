@@ -1,10 +1,17 @@
 import * as THREE from 'three';
+import type { WalkthroughInterior } from './cinema/walkthroughInterior';
+import { canStand, clearSegment, EYE_HEIGHT, fitDollhouse, slideWalk, standingPlace, wideCorner, WIDE_FOV } from './roomNavigation';
+import { RoomOrbit } from './roomOrbit';
+import { bedroomLayout, bedroomFocus } from './interiors/bedroomLayout';
+import { loungeView } from './interiors/apartmentLounge';
+import type { InteriorPresentation, CinemaState } from './cinema/InteriorPresentation';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   BUILDING,
   CAMERA_PRESETS,
   CameraPreset,
+  type RoomRect,
   findRoomAtFt,
   FIRST_FLOOR_OFFICES,
   FLATS,
@@ -18,7 +25,7 @@ import {
   ViewMode,
 } from '../data/buildingSpec';
 import { createBuildingExterior, BuildingExteriorRig } from './buildingExterior';
-import { createFloorPlate, FloorPlateRig, WallCollider } from './floorPlateBuilder';
+import { createFloorPlate, FloorPlateRig } from './floorPlateBuilder';
 import { createKarjatSite, KarjatSiteRig } from './karjatSite';
 import { createMaterialLibrary, MaterialLibrary } from './materialLibrary';
 
@@ -72,6 +79,8 @@ export interface ProjectedMeasureTag {
 }
 
 export interface SceneCallbacks {
+  onOrbitPlayback?: (playing: boolean) => void;
+  onResumeWalk?: () => void;
   onTelemetry?: (t: CameraTelemetry) => void;
   onWalkPose?: (xFt: number, zFt: number, yawRad: number) => void;
   onSelectFlatFrom3D?: (flatId: number) => void;
@@ -126,10 +135,7 @@ export class GajvakraScene {
   private callbacks: SceneCallbacks;
   private isSoftwareGl: boolean;
   private isMobileLike: boolean;
-  private maxDpr: number;
-  private currentDpr: number;
-  private slowFrameStreak = 0;
-  private fastFrameStreak = 0;
+  private interiorWarmup = 0;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -143,7 +149,10 @@ export class GajvakraScene {
   private sunLight: THREE.DirectionalLight;
   private fillLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
+  private studioMap: THREE.WebGLRenderTarget;
   private envTex: THREE.Texture;
+  private skies = new Map<SunPresetId, THREE.Texture>();
+  private loadingSkies = new Set<SunPresetId>();
 
   private mode: ViewMode = 'exterior';
   private activeFloor = 10;
@@ -154,9 +163,15 @@ export class GajvakraScene {
   private targetFov = focalMmToVerticalFov(35);
 
   private isTransitioning = false;
-  private targetPos = new THREE.Vector3(-42, 22, 54);
-  private targetLook = new THREE.Vector3(0, 21, 0);
+  private targetPos = new THREE.Vector3(...CAMERA_PRESETS[0].pos);
+  private targetLook = new THREE.Vector3(...CAMERA_PRESETS[0].lookAt);
 
+  private viewBlend: HTMLElement | null = null;
+  private insideFlat = false;
+  private dollhouseFramed = false;
+  private roomOrbit?: RoomOrbit;
+  private orbitPlaying = false;
+  private walkEndRotation = new THREE.Quaternion();
   private walkYaw = 0;
   private walkPitch = 0;
   private keys = new Set<string>();
@@ -166,8 +181,8 @@ export class GajvakraScene {
   private activeLookPointerId: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
-  private pointerDownX = 0;
-  private pointerDownY = 0;
+  private canvasPointers = new Set<number>();
+  private tapStart: { id: number; x: number; y: number } | null = null;
   private lastHoverRaycast = 0;
   private hoveredFloorNum: number | null = null;
   private raycaster = new THREE.Raycaster();
@@ -186,6 +201,41 @@ export class GajvakraScene {
   private lastMeasureTags: ProjectedMeasureTag[] = [];
   private postRenderHook: ((canvas: HTMLCanvasElement) => void) | null = null;
   private disposed = false;
+  private cinema: InteriorPresentation | null = null;
+  private cinemaGeneration = 0;
+  private walkInterior: WalkthroughInterior | null = null;
+  private loadingWalkInterior = false;
+  private savedOrbitEnabled = false;
+
+  public async openCinema(notify: (state: CinemaState) => void) {
+    const generation = ++this.cinemaGeneration;
+    const { InteriorPresentation } = await import('./cinema/InteriorPresentation');
+    if (this.disposed || generation !== this.cinemaGeneration) return null;
+    this.setOrbitPlaying(false);
+    this.savedOrbitEnabled = this.controls.enabled;
+    this.controls.enabled = false;
+    this.keys.clear();
+    const flat = this.floorPlate.root.getObjectByName('FlatUnit_1')!;
+    try {
+      this.walkInterior?.releaseContact();
+      this.cinema = new InteriorPresentation(this.renderer, flat, this.site.groundGroup, this.mats, this.envTex, this.floorPlate.getCameraBounds(1), notify);
+      return this.cinema;
+    } catch (error) {
+      this.controls.enabled = this.savedOrbitEnabled;
+      this.renderer.setRenderTarget(null);
+      this.requestRender();
+      throw error;
+    }
+  }
+
+  public closeCinema() {
+    this.cinemaGeneration++;
+    if (!this.cinema) return;
+    this.cinema.dispose();
+    this.cinema = null;
+    this.controls.enabled = this.savedOrbitEnabled;
+    this.requestRender();
+  }
 
   constructor(container: HTMLElement, callbacks: SceneCallbacks = {}) {
     this.container = container;
@@ -195,22 +245,17 @@ export class GajvakraScene {
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    this.maxDpr = this.isSoftwareGl
-      ? 1
-      : Math.min(window.devicePixelRatio || 1, this.isMobileLike ? 1.75 : 2);
-    this.currentDpr = this.maxDpr;
-
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: true,
       powerPreference: 'high-performance',
       stencil: false,
     });
     this.renderer.setSize(width, height);
-    this.renderer.setPixelRatio(this.currentDpr);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = SUN_PRESETS.golden.exposure;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // Static architecture + static sun between preset changes: cache shadow map instead of
     // re-rendering a 2048x2048 shadow pass every single interaction frame!
@@ -229,7 +274,10 @@ export class GajvakraScene {
 
     // Procedural Studio/Architectural IBL
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const studio = new RoomEnvironment();
+    this.studioMap = pmrem.fromScene(studio, 0.04);
+    this.envTex = this.studioMap.texture;
+    studio.dispose();
     this.scene.environment = this.envTex;
     pmrem.dispose();
 
@@ -239,20 +287,20 @@ export class GajvakraScene {
       0.12,
       540
     );
-    this.camera.position.set(-42, 22, 54);
-
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = this.isMobileLike ? 0.08 : 0.065;
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.05;
     this.controls.rotateSpeed = this.isMobileLike ? 0.78 : 0.92;
     this.controls.zoomSpeed = 0.95;
     this.controls.maxPolarAngle = Math.PI * 0.495;
     this.controls.minDistance = 6;
-    this.controls.maxDistance = 140;
-    this.controls.target.set(0, 21, 0);
+    this.fitHeroShot();
+    this.camera.position.copy(this.targetPos);
+    this.controls.target.copy(this.targetLook);
     this.controls.update();
 
     this.controls.addEventListener('start', () => {
+      this.setOrbitPlaying(false);
       this.isTransitioning = false;
     });
     this.controls.addEventListener('change', () => {
@@ -269,9 +317,9 @@ export class GajvakraScene {
 
     this.sunLight = new THREE.DirectionalLight(initialSun.sunColor, initialSun.sunIntensity);
     this.sunLight.position.set(...initialSun.sunPos);
-    this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight.castShadow = true;
+    const shadowSize = this.isSoftwareGl || this.isMobileLike ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 210;
     const d = 52;
@@ -288,11 +336,11 @@ export class GajvakraScene {
     this.scene.add(this.fillLight);
 
     const hwAniso = this.renderer.capabilities.getMaxAnisotropy();
-    const maxAniso = this.isMobileLike ? Math.min(4, hwAniso) : Math.min(8, hwAniso);
+    const maxAniso = Math.min(16, hwAniso);
     this.mats = createMaterialLibrary(maxAniso, this.isSoftwareGl);
     this.mats.setGlowLevels(initialSun.interiorGlow, initialSun.streetLampGlow);
 
-    this.site = createKarjatSite(this.mats, initialSun);
+    this.site = createKarjatSite(this.mats);
     this.scene.add(this.site.root);
 
     this.exterior = createBuildingExterior(this.mats);
@@ -303,9 +351,6 @@ export class GajvakraScene {
 
     this.syncVisualRig();
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
 
     this.bindEvents();
     this.requestRender();
@@ -320,43 +365,181 @@ export class GajvakraScene {
   }
 
   private markShadowsDirty() {
-    if (!this.isSoftwareGl && this.renderer.shadowMap.enabled) {
+    if (this.renderer.shadowMap.enabled) {
       this.renderer.shadowMap.needsUpdate = true;
     }
   }
 
-  private syncVisualRig() {
+  private fitHeroShot(bearing = Math.atan2(CAMERA_PRESETS[0].pos[0], CAMERA_PRESETS[0].pos[2])) {
+    const height = BUILDING.crownBaseY + BUILDING.crownH;
+    const radius = Math.hypot(BUILDING.halfWFt, BUILDING.halfDFt) * FT + 1;
+    const slope = Math.tan(THREE.MathUtils.degToRad(this.targetFov / 2));
+    // Fit the silhouette throughout a full rotation, with space for the roof and street.
+    const distance = radius + Math.max(height * 0.62 / slope, radius * 1.12 / (slope * this.camera.aspect));
+    this.targetLook.set(0, height * 0.48, 0);
+    this.targetPos.set(Math.sin(bearing), 0.065, Math.cos(bearing))
+      .normalize().multiplyScalar(distance).add(this.targetLook);
+    this.controls.maxDistance = Math.max(140, distance * 1.25);
+  }
+
+  public setOrbitPlaying(playing: boolean) {
+    if (this.orbitPlaying === playing) return;
+    if (playing && (this.cinema || (this.mode !== 'exterior' && !this.roomOrbit))) return;
+    this.orbitPlaying = playing;
+    this.controls.autoRotate = false;
+    if (playing && this.mode === 'exterior') this.reframePlayingOrbit();
+    this.controls.autoRotateSpeed = this.roomOrbit ? 0.55 : 0.85;
+    this.callbacks.onOrbitPlayback?.(playing);
+    this.requestRender();
+  }
+
+  private reframePlayingOrbit() {
+    this.fitHeroShot(this.controls.getAzimuthalAngle());
+    this.controls.autoRotate = false;
+    this.isTransitioning = true;
+  }
+
+  private updateBackdrop() {
+    const id = this.currentSunId;
+    const preset = SUN_PRESETS[id];
+    const iso = this.mode === 'isometric';
+    const sky = this.skies.get(id);
+    this.scene.background = iso ? new THREE.Color(0xf0ede8) : sky ?? new THREE.Color(preset.skyHorizon);
+    this.scene.backgroundIntensity = id === 'dusk' ? 0.68 : 1;
+    this.scene.environment = this.mode === 'exterior' && sky ? sky : this.envTex;
+    const fog = this.scene.fog as THREE.FogExp2;
+    fog.color.setHex(preset.fogColor);
+    fog.density = iso ? 0 : preset.fogDensity;
+
+    if (iso || sky || this.loadingSkies.has(id)) return;
+    this.loadingSkies.add(id);
+    new THREE.TextureLoader().load('/assets/skies/' + id + '.jpg', (texture) => {
+      this.loadingSkies.delete(id);
+      if (this.disposed) {
+        texture.dispose();
+        return;
+      }
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.mapping = THREE.EquirectangularReflectionMapping;
+      this.skies.set(id, texture);
+      if (this.currentSunId === id) {
+        this.updateBackdrop();
+        this.requestRender();
+      }
+    }, undefined, () => this.loadingSkies.delete(id));
+  }
+
+  private loadWalkInterior() {
+    if (this.disposed || this.walkInterior || this.loadingWalkInterior) return;
+    this.loadingWalkInterior = true;
+    import('./cinema/walkthroughInterior').then(({ WalkthroughInterior }) => {
+      if (this.disposed) return;
+      this.walkInterior = new WalkthroughInterior(this.renderer, this.scene,
+        this.isSoftwareGl || this.isMobileLike, () => this.onInteriorEnvironmentReady());
+      if (this.mode === 'walkthrough') this.requestRender();
+    }).catch(error => {
+      console.warn('Walkthrough lighting could not be initialized', error);
+    }).finally(() => { this.loadingWalkInterior = false; });
+  }
+
+  private onInteriorEnvironmentReady() {
+    if (this.disposed || !this.walkInterior) return;
+    if (this.mode === 'walkthrough') {
+      this.requestRender();
+      return;
+    }
+    if (this.cinema || !this.renderer.extensions.has('KHR_parallel_shader_compile')) return;
+    // Shader variants depend on the actual reflection map size and light counts.
+    // Compile against those settings without changing the exterior shown on screen.
+    const lighting = new THREE.Scene();
+    lighting.fog = this.scene.fog;
+    lighting.environment = this.walkInterior.environment?.texture ?? this.envTex;
+    const lights = this.walkInterior.root.clone();
+    lights.visible = true;
+    lighting.add(lights, this.hemiLight.clone(), this.fillLight.clone());
+    const flat = this.floorPlate.root.getObjectByName('FlatUnit_1');
+    if (flat) this.renderer.compile(flat, this.camera, lighting);
+    this.renderer.compile(this.exterior.typicalShells[0], this.camera, lighting);
+  }
+
+  private updateWalkLighting() {
+    const hit = this.mode === 'walkthrough'
+      ? findRoomAtFt(this.activeFloor, this.camera.position.x / FT, this.camera.position.z / FT) : null;
+    const occupied = hit?.flat && hit.room && hit.room.kind !== 'balcony' ? hit.flat : null;
+    if (this.mode === 'walkthrough') this.floorPlate.focusFurniture(occupied?.id ?? null);
+    const enclosed = !!occupied && this.ceilingOverride !== false;
+    if (this.insideFlat !== enclosed) {
+      this.insideFlat = enclosed;
+      this.exterior.setVisibilityForMode(this.mode, this.activeFloor, enclosed);
+      this.site.setInteriorVista(enclosed && this.activeFloor > 4);
+      this.markShadowsDirty();
+    }
+    const rig = this.walkInterior;
+    if (!rig) return;
+    const preset = SUN_PRESETS[this.currentSunId];
+    if (occupied && hit?.room) {
+      (this.scene.fog as THREE.FogExp2).density = Math.max(preset.fogDensity, 0.0045);
+      rig.setRoom(occupied, hit.room, this.floorPlate.root.position.y, this.currentSunId);
+      this.sunLight.visible = false;
+      this.hemiLight.intensity = this.currentSunId === 'dusk' ? 0.23 : 0.38;
+      this.fillLight.intensity = this.currentSunId === 'dusk' ? 0.04 : 0.14;
+      this.scene.environment = rig.environment?.texture ?? this.envTex;
+    } else if (rig.root.visible) {
+      rig.hide();
+      this.sunLight.visible = true;
+      this.hemiLight.intensity = preset.hemiIntensity;
+      this.fillLight.intensity = this.currentSunId === 'dusk' ? 0.27 : 0.72;
+      this.updateBackdrop();
+      this.markShadowsDirty();
+    }
+  }
+
+  private syncVisualRig(preserveRoomOrbit = false) {
+    if (!preserveRoomOrbit) this.setOrbitPlaying(false);
+    if (this.roomOrbit && !preserveRoomOrbit) {
+      if (this.mode === 'walkthrough') this.takeWalkControl();
+      else this.releaseRoomOrbit();
+    }
+    if (this.mode === 'walkthrough') this.loadWalkInterior();
+    if (this.insideFlat) {
+      this.insideFlat = false;
+      this.site.setInteriorVista(false);
+    }
     const isIso = this.mode === 'isometric';
+    this.controls.enablePan = !isIso && !this.roomOrbit;
+    if (!isIso && !this.roomOrbit) {
+      this.controls.minDistance = 6;
+      this.controls.maxDistance = this.mode === 'exterior' ? Math.max(140, this.targetPos.distanceTo(this.targetLook) * 1.25) : 140;
+      this.controls.maxPolarAngle = Math.PI * 0.495;
+      this.dollhouseFramed = false;
+    } else if (isIso) {
+      const flat = FLATS.find(f => f.id === this.isolatedFlatId)!;
+      const radius = Math.hypot((flat.x2-flat.x1)*FT/2, (flat.z2-flat.z1)*FT/2, 2);
+      this.controls.minDistance = radius + 0.4;
+      this.controls.maxDistance = Math.max(40,fitDollhouse(flat,this.camera.aspect,this.targetFov).distance*1.85);
+      this.controls.maxPolarAngle = Math.PI*0.39;
+    }
     const isExterior = this.mode === 'exterior';
     const defaultCeiling = isExterior || this.mode === 'walkthrough';
     const ceilingVisible = !isExterior && this.ceilingOverride !== null ? this.ceilingOverride : defaultCeiling;
 
     this.exterior.setVisibilityForMode(this.mode, this.activeFloor);
     this.site.setIsometricStudioMode(isIso);
+    this.updateBackdrop();
 
     if (isExterior) {
       // Interior floor plate is 100% enclosed behind solid stucco walls in Building mode:
       // hiding it eliminates interior geometry and all 5 dynamic interior PointLights!
       this.floorPlate.root.visible = false;
       this.floorPlate.configureState(this.activeFloor, true, null, false);
-      const sun = SUN_PRESETS[this.currentSunId];
-      (this.scene.background as THREE.Color).setHex(sun.fogColor);
-      (this.scene.fog as THREE.FogExp2).color.setHex(sun.fogColor);
-      (this.scene.fog as THREE.FogExp2).density = sun.fogDensity;
     } else if (isIso) {
       this.floorPlate.root.visible = true;
       // Studio off-white backdrop for crisp isometric cutaway (respects optional Roof On toggle!)
       this.floorPlate.configureState(0, this.ceilingOverride === true, this.isolatedFlatId, false);
       this.floorPlate.root.position.y = 0.05;
-      (this.scene.background as THREE.Color).setHex(0xf0ede8);
-      (this.scene.fog as THREE.FogExp2).density = 0;
     } else {
       this.floorPlate.root.visible = true;
       this.floorPlate.configureState(this.activeFloor, ceilingVisible, null, true);
-      const sun = SUN_PRESETS[this.currentSunId];
-      (this.scene.background as THREE.Color).setHex(sun.fogColor);
-      (this.scene.fog as THREE.FogExp2).color.setHex(sun.fogColor);
-      (this.scene.fog as THREE.FogExp2).density = sun.fogDensity;
     }
 
     this.markShadowsDirty();
@@ -396,6 +579,7 @@ export class GajvakraScene {
 
   private onContextRestored = () => {
     this.callbacks.onContextLost?.(false);
+    this.cinema?.resize();
     this.markShadowsDirty();
     this.requestRender();
   };
@@ -404,14 +588,36 @@ export class GajvakraScene {
     if (this.disposed) return;
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
+    const previousAspect = this.camera.aspect;
     this.camera.aspect = w / h;
+    if (this.roomOrbit) this.setFocalLength(this.focalMm);
     this.camera.updateProjectionMatrix();
+    if (this.orbitPlaying && this.mode === 'exterior' && previousAspect !== this.camera.aspect) {
+      this.reframePlayingOrbit();
+    }
+    if (this.mode === 'isometric' && this.dollhouseFramed && Math.abs(previousAspect - this.camera.aspect) > 0.001) {
+      const flat = FLATS.find(f => f.id === this.isolatedFlatId)!;
+      const offset = this.camera.position.clone().sub(this.controls.target);
+      const distance = offset.length();
+      const direction = offset.normalize();
+      const oldFit = fitDollhouse(flat, previousAspect, this.targetFov, direction);
+      const newFit = fitDollhouse(flat, this.camera.aspect, this.targetFov, direction);
+      this.controls.maxDistance = Math.max(newFit.distance * 1.85, this.controls.minDistance + 2);
+      const resizedDistance = THREE.MathUtils.clamp(distance * newFit.distance / oldFit.distance,
+        this.controls.minDistance, this.controls.maxDistance);
+      this.camera.position.copy(this.controls.target).addScaledVector(direction, resizedDistance);
+      this.controls.update();
+      this.isTransitioning = false;
+    }
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
+    this.cinema?.resize();
     this.updateCachedRect();
     this.requestRender();
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
+    if (this.cinema) return;
     if (
       e.target instanceof HTMLInputElement ||
       e.target instanceof HTMLSelectElement ||
@@ -434,7 +640,7 @@ export class GajvakraScene {
     ) {
       this.keys.add(code);
       if (this.mode === 'walkthrough') {
-        this.isTransitioning = false;
+        this.takeWalkControl();
         this.requestRender();
       }
     }
@@ -445,16 +651,17 @@ export class GajvakraScene {
   };
 
   private onPointerDown = (e: PointerEvent) => {
-    this.pointerDownX = e.clientX;
-    this.pointerDownY = e.clientY;
+    if (this.cinema) return;
+    this.canvasPointers.add(e.pointerId);
+    this.tapStart = this.canvasPointers.size === 1 ? {id: e.pointerId, x: e.clientX, y: e.clientY} : null;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
 
-    if (this.mode === 'walkthrough' && (e.button === 0 || e.pointerType === 'touch')) {
+    if (this.mode === 'walkthrough' && !this.roomOrbit && (e.button === 0 || e.pointerType === 'touch')) {
       if (this.activeLookPointerId === null) {
         this.activeLookPointerId = e.pointerId;
         this.isDraggingLook = true;
-        this.isTransitioning = false;
+        this.takeWalkControl();
         this.renderer.domElement.style.cursor = 'grabbing';
       }
     }
@@ -468,6 +675,11 @@ export class GajvakraScene {
   }
 
   private onPointerMove = (e: PointerEvent) => {
+    if (this.cinema) return;
+    if (this.tapStart?.id === e.pointerId &&
+      Math.hypot(e.clientX-this.tapStart.x,e.clientY-this.tapStart.y) > (e.pointerType === 'touch' ? 10 : 5)) {
+      this.tapStart = null;
+    }
     // 1. Exterior mode: hover ANY floor on the 3D building to highlight and preview cutaway!
     if (this.mode === 'exterior') {
       if (e.pointerType === 'touch') return;
@@ -615,15 +827,19 @@ export class GajvakraScene {
   };
 
   private onPointerUp = (e: PointerEvent) => {
-    const moved = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
+    if (!this.canvasPointers.delete(e.pointerId)) return;
+    const start = this.tapStart;
+    this.tapStart = null;
+    if (this.cinema) return;
     if (this.isDraggingLook && (this.activeLookPointerId === null || e.pointerId === this.activeLookPointerId)) {
       this.isDraggingLook = false;
       this.activeLookPointerId = null;
       this.renderer.domElement.style.cursor = this.mode === 'walkthrough' ? 'grab' : 'default';
+      this.requestRender();
     }
 
-    const tapThreshold = e.pointerType === 'touch' ? 12 : 6;
-    if (moved >= tapThreshold || (e.pointerType !== 'touch' && e.button !== 0)) return;
+    if (!start || e.type === 'pointercancel' || (e.pointerType !== 'touch' && e.button !== 0)
+      || Math.hypot(e.clientX-start.x,e.clientY-start.y) > (e.pointerType === 'touch' ? 10 : 5)) return;
     if (e.target !== this.renderer.domElement) return;
 
     this.setRayFromPointer(e);
@@ -696,6 +912,87 @@ export class GajvakraScene {
     }
   };
 
+  public orbitCurrentRoom() {
+    if (this.mode !== 'walkthrough') return false;
+    const eye = this.camera.position;
+    const {flat, room} = findRoomAtFt(this.activeFloor, eye.x/FT, eye.z/FT);
+    if (!flat || !room || !['living','master','bedroom'].includes(room.kind)) return false;
+    this.setOrbitPlaying(false);
+    const orbit = this.roomOrbit ?? new RoomOrbit(flat, room, getFloorBaseY(this.activeFloor),
+      this.floorPlate.getCameraBounds(flat.id), eye);
+    this.roomOrbit = orbit;
+    this.keys.clear();
+    this.virtualMoveFwd = this.virtualMoveStrafe = 0;
+    this.isTransitioning = false;
+    this.controls.object = orbit.input;
+    this.controls.enabled = true;
+    this.controls.enablePan = false;
+    this.controls.rotateSpeed = this.isMobileLike ? 0.65 : 0.58;
+    this.controls.zoomSpeed = 0.85;
+    this.controls.minDistance = 0.72;
+    this.controls.maxDistance = orbit.maxDistance;
+    this.controls.minPolarAngle = Math.PI * 0.28;
+    this.controls.maxPolarAngle = Math.PI * 0.47;
+    this.controls.target.copy(orbit.focus);
+    this.clearRoomOrbitInertia();
+    orbit.input.position.copy(orbit.home);
+    this.controls.update();
+    this.camera.near = 0.055;
+    this.camera.updateProjectionMatrix();
+    this.setFocalLength(24);
+    this.requestRender();
+    return true;
+  }
+
+  private clearRoomOrbitInertia() {
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = true;
+  }
+
+  private releaseRoomOrbit() {
+    this.setOrbitPlaying(false);
+    this.clearRoomOrbitInertia();
+    this.roomOrbit = undefined;
+    this.controls.object = this.camera;
+    this.controls.minPolarAngle = 0;
+    this.controls.minDistance = 6;
+    this.controls.maxDistance = 140;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.rotateSpeed = this.isMobileLike ? 0.78 : 0.92;
+    this.controls.zoomSpeed = 0.95;
+    this.camera.near = 0.12;
+    this.camera.updateProjectionMatrix();
+    this.setFocalLength(this.focalMm);
+  }
+
+  public resumeRoomWalk() {
+    if (!this.roomOrbit) return;
+    this.takeWalkControl();
+    this.emitTelemetry(true);
+    this.requestRender();
+  }
+
+  private takeWalkControl() {
+    if (this.roomOrbit) {
+      const {room} = this.roomOrbit;
+      const eye = this.camera.position;
+      const place = standingPlace(room,eye.x,eye.z,this.floorPlate.getActiveColliders(),
+        (x,z) => findRoomAtFt(this.activeFloor,x/FT,z/FT).room === room);
+      if (place) eye.set(place.x,getFloorBaseY(this.activeFloor)+EYE_HEIGHT,place.z);
+      this.releaseRoomOrbit();
+      this.controls.enabled = false;
+      this.callbacks.onResumeWalk?.();
+      this.isTransitioning = true;
+    }
+    if (this.isTransitioning) {
+      _walkEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+      this.walkPitch = _walkEuler.x;
+      this.walkYaw = _walkEuler.y;
+    }
+    this.isTransitioning = false;
+  }
+
   private applyWalkOrientation() {
     _walkEuler.set(this.walkPitch, this.walkYaw, 0, 'YXZ');
     this.camera.quaternion.setFromEuler(_walkEuler);
@@ -712,7 +1009,7 @@ export class GajvakraScene {
     this.virtualMoveFwd = fwd;
     this.virtualMoveStrafe = strafe;
     if ((fwd !== 0 || strafe !== 0) && this.mode === 'walkthrough') {
-      this.isTransitioning = false;
+      this.takeWalkControl();
       this.requestRender();
     }
   }
@@ -726,22 +1023,19 @@ export class GajvakraScene {
     this.hemiLight.color.setHex(p.hemiSky);
     this.hemiLight.groundColor.setHex(p.hemiGround);
     this.hemiLight.intensity = p.hemiIntensity;
+    this.fillLight.intensity = presetId === 'dusk' ? 0.27 : 0.72;
     this.renderer.toneMappingExposure = p.exposure;
     this.mats.setGlowLevels(p.interiorGlow, p.streetLampGlow);
-    this.site.updateSky(p);
-
-    if (this.mode !== 'isometric') {
-      (this.scene.background as THREE.Color).setHex(p.fogColor);
-      (this.scene.fog as THREE.FogExp2).color.setHex(p.fogColor);
-      (this.scene.fog as THREE.FogExp2).density = p.fogDensity;
-    }
+    this.updateBackdrop();
     this.markShadowsDirty();
     this.requestRender();
   }
 
   public setFocalLength(mm: FocalLengthMm) {
     this.focalMm = mm;
-    this.targetFov = focalMmToVerticalFov(mm);
+    this.targetFov = mm === 24 && (this.mode === 'walkthrough' || this.mode === 'isometric')
+      ? (this.roomOrbit && this.camera.aspect < 1 ? 65 : WIDE_FOV) : focalMmToVerticalFov(mm);
+    if (this.orbitPlaying && this.mode === 'exterior') this.reframePlayingOrbit();
     this.requestRender();
   }
 
@@ -766,14 +1060,17 @@ export class GajvakraScene {
   }
 
   public setCeilingVisible(visible: boolean | null) {
+    if (this.ceilingOverride === visible) return;
     this.ceilingOverride = visible;
-    this.syncVisualRig();
+    this.syncVisualRig(true);
     this.requestRender();
   }
 
   /** High-angle near-orthographic Top-Down plan view over the active flat or floor */
   public setTopDownView(flatId?: number) {
+    this.blendFromCurrentView();
     this.ceilingOverride = false;
+    this.dollhouseFramed = false;
     if (flatId !== undefined && this.activeFloor >= 1) {
       this.isolatedFlatId = flatId;
       this.mode = 'isometric';
@@ -788,6 +1085,9 @@ export class GajvakraScene {
       const height = Math.max(19, span * 2.15);
       this.targetLook.set(center.x, 0.4, center.z);
       this.targetPos.set(center.x, height, center.z + 0.65);
+      this.camera.position.copy(this.targetPos).y += 0.9;
+      this.controls.target.copy(this.targetLook);
+      this.controls.update();
     } else {
       this.mode = 'cutaway';
       this.controls.enabled = true;
@@ -809,6 +1109,7 @@ export class GajvakraScene {
     if (this.activeFloor === 0) this.activeFloor = 10;
     const targetFlatId = flatId ?? this.isolatedFlatId;
     const flat = FLATS.find((f) => f.id === targetFlatId) ?? FLATS[0];
+    this.blendFromCurrentView();
     this.isolatedFlatId = flat.id;
     this.mode = 'walkthrough';
     this.syncVisualRig();
@@ -894,8 +1195,7 @@ export class GajvakraScene {
     const eyeY = getFloorBaseY(this.activeFloor) + BUILDING.eyeHeight;
     this.targetPos.set(camX * FT, eyeY, camZ * FT);
     this.targetLook.set(lookX * FT, eyeY + lookYOffset, lookZ * FT);
-    this.syncWalkAnglesFromLook(this.targetPos, this.targetLook);
-    this.isTransitioning = true;
+    this.landAtWalkPosition();
     this.emitTelemetry(true);
     this.requestRender();
   }
@@ -905,6 +1205,7 @@ export class GajvakraScene {
     pos: [number, number, number],
     look: [number, number, number]
   ) {
+    this.setOrbitPlaying(false);
     this.isTransitioning = false;
     this.camera.position.set(pos[0], pos[1], pos[2]);
     if (this.mode === 'walkthrough') {
@@ -1084,6 +1385,7 @@ export class GajvakraScene {
   }
 
   public setActiveFloor(floorNum: number) {
+    if (this.roomOrbit) this.takeWalkControl();
     const prevY = getFloorBaseY(this.activeFloor);
     this.activeFloor = Math.max(BUILDING.minFloor, Math.min(BUILDING.maxFloor, floorNum));
     const nextY = getFloorBaseY(this.activeFloor);
@@ -1107,23 +1409,50 @@ export class GajvakraScene {
     } else if (this.activeFloor === 0) {
       this.activeFloor = 10;
     }
+    this.blendFromCurrentView();
     this.isolatedFlatId = flatId;
     this.mode = 'isometric';
     this.controls.enabled = true;
     this.renderer.domElement.style.cursor = 'grab';
-    this.setFocalLength(50);
+    this.setFocalLength(24);
     this.syncVisualRig();
-
-    const center = this.floorPlate.getFlatCenterMeters(flatId);
-    const flat = FLATS.find((f) => f.id === flatId);
-    const span = flat ? Math.max((flat.x2 - flat.x1) * FT, (flat.z2 - flat.z1) * FT) : 10;
-    const dist = Math.max(13.5, span * 1.45);
-
-    this.targetLook.set(center.x, 1.0, center.z);
-    this.targetPos.set(center.x + 0.4, dist * 0.92, center.z + dist * 0.85);
-    this.isTransitioning = true;
+    this.frameDollhouse();
     this.emitTelemetry(true);
     this.requestRender();
+  }
+
+  private frameDollhouse() {
+    const flat = FLATS.find(f => f.id === this.isolatedFlatId)!;
+    const {eye,center,distance} = fitDollhouse(flat,this.camera.aspect,this.targetFov);
+    this.dollhouseFramed = true;
+    this.targetPos.copy(eye);
+    this.targetLook.copy(center);
+    this.controls.target.copy(center);
+    const radius = Math.hypot((flat.x2-flat.x1)*FT/2,(flat.z2-flat.z1)*FT/2,2.0);
+    this.controls.minDistance = radius + 0.40;
+    this.controls.maxDistance = Math.max(distance*1.85,radius+2);
+    this.controls.maxPolarAngle = Math.PI * 0.39;
+    this.camera.position.copy(eye).sub(center).multiplyScalar(1.08).add(center);
+    this.camera.fov = this.targetFov;
+    this.camera.updateProjectionMatrix();
+    this.controls.update();
+    this.isTransitioning = true;
+  }
+
+  /** A compositor fade avoids a synchronous WebGL readback when changing rooms. */
+  private blendFromCurrentView() {
+    if (!this.readyFired || this.cinema || this.postRenderHook || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    this.viewBlend?.remove();
+    const veil = document.createElement('div');
+    veil.className = 'view-dissolve';
+    veil.setAttribute('aria-hidden', 'true');
+    this.container.appendChild(veil);
+    this.viewBlend = veil;
+    const fade = veil.animate([{opacity: 0.68}, {opacity: 0}], { duration: 240, easing: 'ease-out' });
+    fade.onfinish = () => {
+      veil.remove();
+      if (this.viewBlend === veil) this.viewBlend = null;
+    };
   }
 
   public setMode(nextMode: ViewMode) {
@@ -1171,6 +1500,11 @@ export class GajvakraScene {
       return;
     }
 
+    if (preset.mode === 'walkthrough' && preset.flatId && preset.roomId) {
+      this.enterRoomInFlat(preset.flatId, preset.roomId);
+      return;
+    }
+    if (preset.mode === 'walkthrough') this.blendFromCurrentView();
     this.mode = preset.mode;
     this.syncVisualRig();
     this.controls.enabled = this.mode !== 'walkthrough';
@@ -1184,8 +1518,7 @@ export class GajvakraScene {
       const eyeY = getFloorBaseY(this.activeFloor) + BUILDING.eyeHeight;
       this.targetPos.set(preset.pos[0] * FT, eyeY + preset.pos[1], preset.pos[2] * FT);
       this.targetLook.set(preset.lookAt[0] * FT, eyeY + preset.lookAt[1], preset.lookAt[2] * FT);
-      this.syncWalkAnglesFromLook(this.targetPos, this.targetLook);
-      this.isTransitioning = true;
+      this.landAtWalkPosition();
     } else if (preset.mode === 'cutaway') {
       const baseY = getFloorBaseY(this.activeFloor);
       this.targetPos.set(preset.pos[0], baseY + preset.pos[1], preset.pos[2]);
@@ -1194,6 +1527,7 @@ export class GajvakraScene {
     } else {
       this.targetPos.set(...preset.pos);
       this.targetLook.set(...preset.lookAt);
+      if (preset.id === 'ext-hero') this.fitHeroShot();
       this.isTransitioning = true;
     }
     this.emitTelemetry(true);
@@ -1201,6 +1535,7 @@ export class GajvakraScene {
   }
 
   public teleportToFloorPoint(xFt: number, zFt: number, lookXFt?: number, lookZFt?: number) {
+    this.blendFromCurrentView();
     this.mode = 'walkthrough';
     this.syncVisualRig();
     this.controls.enabled = false;
@@ -1216,8 +1551,7 @@ export class GajvakraScene {
       const lz = zFt < 0 ? zFt - 12 : zFt + 12;
       this.targetLook.set(lx * FT, eyeY - 0.05, lz * FT);
     }
-    this.syncWalkAnglesFromLook(this.targetPos, this.targetLook);
-    this.isTransitioning = true;
+    this.landAtWalkPosition();
     this.emitTelemetry(true);
     this.requestRender();
   }
@@ -1243,6 +1577,7 @@ export class GajvakraScene {
     const room = flat.rooms.find((r) => r.id === roomId) ?? flat.rooms[0];
     if (!room) return;
 
+    this.blendFromCurrentView();
     this.isolatedFlatId = flatId;
     this.mode = 'walkthrough';
     this.syncVisualRig();
@@ -1263,24 +1598,27 @@ export class GajvakraScene {
 
     if (room.kind === 'living') {
       if (flatId === 1) {
-        // Architectural 3/4 view across showroom dining, marble TV wall, sectional & West balcony
-        camX = room.x2 - 2.2;
-        camZ = room.z2 - 1.8;
-        lookX = room.x1 + 2.4;
-        lookZ = room.z1 + 1.6;
+        // South-east corner by the kitchen opening, looking diagonally down the
+        // 5.4 m axis to the TV wall and balcony slider.
+        camX = cx + 2.35 / FT;
+        camZ = cz + 0.68 / FT;
+        lookX = cx - 1.6 / FT;
+        lookZ = cz - 0.25 / FT;
       } else {
-        camX = room.x2 - Math.min(2.2, wFt * 0.22);
-        camZ = room.z2 - Math.min(1.6, dFt * 0.18);
-        lookX = room.x1 + wFt * 0.36;
-        lookZ = room.z1 + dFt * 0.24;
+        const { eye, target } = loungeView(flat, room);
+        camX = eye.x;
+        camZ = eye.z;
+        lookX = target.x;
+        lookZ = target.z;
       }
+      lookYOffset = -0.60;
     } else if (room.kind === 'kitchen') {
       // Stand near open SW walkway looking NE across granite platform, LED backsplash, hob, chimney & pantry
       camX = room.x1 + Math.min(2.2, wFt * 0.24);
       camZ = room.z2 - Math.min(1.8, dFt * 0.24);
       lookX = room.x2 - Math.min(2.2, wFt * 0.25);
       lookZ = room.z1 + Math.min(1.8, dFt * 0.24);
-      lookYOffset = -0.14;
+      lookYOffset = -0.50;
     } else if (room.kind === 'bedroom' || room.kind === 'master') {
       // Stand in open SE doorway corner looking NW across fluted-oak headboard, lamps, plush bed & terrace doors
       const insetX = flatId === 1 && room.kind === 'master' ? 2.6 : Math.min(2.2, wFt * 0.22);
@@ -1289,7 +1627,7 @@ export class GajvakraScene {
       camZ = room.z2 - insetZ;
       lookX = room.x1 + wFt * 0.36;
       lookZ = room.z1 + dFt * 0.28;
-      lookYOffset = -0.14;
+      lookYOffset = -0.50;
     } else if (room.kind === 'bathroom') {
       // Stand just inside SW entrance looking North toward frameless glass shower, backlit mirror & oak vanity
       camX = room.x1 + Math.min(1.4, wFt * 0.35);
@@ -1324,46 +1662,63 @@ export class GajvakraScene {
       lookZ = (flat.z1 + flat.z2) / 2;
     }
 
-    const eyeY = getFloorBaseY(this.activeFloor) + BUILDING.eyeHeight;
+    const wide = room.kind === 'master' || room.kind === 'bedroom' || room.kind === 'living';
+    const eyeY = getFloorBaseY(this.activeFloor) + (wide ? EYE_HEIGHT : BUILDING.eyeHeight);
+    if (wide) {
+      if (room.kind !== 'living') {
+        const layout = bedroomLayout(room,flat);
+        const target = bedroomFocus(layout);
+        lookX = target.x/FT;
+        lookZ = target.z/FT;
+      }
+      const eye = wideCorner(room,{x:lookX*FT,z:lookZ*FT},{x:camX*FT,z:camZ*FT},
+        this.floorPlate.getActiveColliders(),this.floorPlate.getCameraBounds(flatId),
+        (x,z) => findRoomAtFt(this.activeFloor,x/FT,z/FT).room === room);
+      if (eye) {
+        camX = eye.x / FT;
+        camZ = eye.z / FT;
+        const farX = camX < cx ? room.x2 - 1 : room.x1 + 1;
+        const farZ = camZ < cz ? room.z2 - 1 : room.z1 + 1;
+        lookX = THREE.MathUtils.lerp(lookX, farX, 0.4);
+        lookZ = THREE.MathUtils.lerp(lookZ, farZ, 0.4);
+      }
+    }
     this.targetPos.set(camX * FT, eyeY, camZ * FT);
-    this.targetLook.set(lookX * FT, eyeY + lookYOffset, lookZ * FT);
-    this.syncWalkAnglesFromLook(this.targetPos, this.targetLook);
-    this.isTransitioning = true;
+    this.targetLook.set(lookX * FT, eyeY + (wide ? -0.36 : lookYOffset), lookZ * FT);
+    this.landAtWalkPosition(room);
     this.emitTelemetry(true);
     this.requestRender();
   }
 
-  private resolveCollisions(nx: number, nz: number, radius: number): [number, number] {
-    let x = nx;
-    let z = nz;
-    const cols: WallCollider[] = this.floorPlate.getActiveColliders();
-    for (let i = 0; i < cols.length; i++) {
-      const c = cols[i];
-      const closestX = Math.max(c.minX, Math.min(x, c.maxX));
-      const closestZ = Math.max(c.minZ, Math.min(z, c.maxZ));
-      const dx = x - closestX;
-      const dz = z - closestZ;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < radius * radius) {
-        if (distSq > 1e-6) {
-          const dist = Math.sqrt(distSq);
-          const push = radius - dist;
-          x += (dx / dist) * push;
-          z += (dz / dist) * push;
-        } else {
-          const dLeft = Math.abs(x - c.minX);
-          const dRight = Math.abs(c.maxX - x);
-          const dTop = Math.abs(z - c.minZ);
-          const dBot = Math.abs(c.maxZ - z);
-          const m = Math.min(dLeft, dRight, dTop, dBot);
-          if (m === dLeft) x = c.minX - radius;
-          else if (m === dRight) x = c.maxX + radius;
-          else if (m === dTop) z = c.minZ - radius;
-          else z = c.maxZ + radius;
-        }
-      }
+  private landAtWalkPosition(requested?: RoomRect) {
+    const boxes = this.floorPlate.getActiveColliders();
+    const target = this.targetPos;
+    const hit = findRoomAtFt(this.activeFloor,target.x/FT,target.z/FT);
+    const room = requested ?? hit.room;
+    const wideWalk = room?.kind === 'living' || room?.kind === 'master' || room?.kind === 'bedroom';
+    if (wideWalk) target.y = getFloorBaseY(this.activeFloor) + EYE_HEIGHT;
+    if (!canStand(target.x,target.z,boxes)) {
+      const search = room ?? {x1:target.x/FT-5,x2:target.x/FT+5,z1:target.z/FT-5,z2:target.z/FT+5};
+      const free = standingPlace(search,target.x,target.z,boxes,
+        (x,z) => !room || findRoomAtFt(this.activeFloor,x/FT,z/FT).room === room);
+      if (free) {target.x = free.x;target.z = free.z;}
+      else { this.isTransitioning = false; return; }
     }
-    return [x, z];
+    this.syncWalkAnglesFromLook(target,this.targetLook);
+    this.walkEndRotation.setFromEuler(_walkEuler.set(this.walkPitch,this.walkYaw,0,'YXZ'));
+    const eye = this.camera.position;
+    const local = Math.abs(eye.y-target.y)<0.25 && eye.distanceTo(target)<5 &&
+      canStand(eye.x,eye.z,boxes) && clearSegment(eye.x,eye.z,target.x,target.z,boxes);
+    if (!local) {
+      eye.copy(target);
+      const direction = _vLook.subVectors(this.targetLook,target).setY(0).normalize();
+      const x = target.x + direction.x*0.26, z = target.z + direction.z*0.26;
+      if (clearSegment(target.x,target.z,x,z,boxes)) {eye.x=x;eye.z=z;}
+      this.camera.quaternion.copy(this.walkEndRotation);
+    }
+    this.camera.fov = this.targetFov;
+    this.camera.updateProjectionMatrix();
+    this.isTransitioning = true;
   }
 
   private emitWalkPose() {
@@ -1429,7 +1784,7 @@ export class GajvakraScene {
       this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this.targetPos.z, k, dt);
 
       if (this.mode === 'walkthrough') {
-        this.applyWalkOrientation();
+        this.camera.quaternion.slerp(this.walkEndRotation, 1-Math.exp(-8*dt));
       } else {
         this.controls.target.x = THREE.MathUtils.damp(this.controls.target.x, this.targetLook.x, k, dt);
         this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, this.targetLook.y, k, dt);
@@ -1438,9 +1793,10 @@ export class GajvakraScene {
       }
 
       const posDist = this.camera.position.distanceTo(this.targetPos);
-      const lookDist = this.mode === 'walkthrough' ? 0 : this.controls.target.distanceTo(this.targetLook);
+      const lookDist = this.mode === 'walkthrough' ? this.camera.quaternion.angleTo(this.walkEndRotation) : this.controls.target.distanceTo(this.targetLook);
       if (posDist < 0.05 && lookDist < 0.05) {
         this.camera.position.copy(this.targetPos);
+        if (this.mode === 'walkthrough') this.applyWalkOrientation();
         if (this.mode !== 'walkthrough') {
           this.controls.target.copy(this.targetLook);
           this.controls.update();
@@ -1473,14 +1829,18 @@ export class GajvakraScene {
         _vMove.set(0, 0, 0).addScaledVector(_vFwd, fwd).addScaledVector(_vRight, strafe);
         if (_vMove.lengthSq() > 0) {
           _vMove.normalize().multiplyScalar(speed * dt);
-          const [rx, rz] = this.resolveCollisions(
+          const [rx, rz] = slideWalk(
+            this.camera.position.x,this.camera.position.z,
             this.camera.position.x + _vMove.x,
             this.camera.position.z + _vMove.z,
-            0.32
+            this.floorPlate.getActiveColliders()
           );
           this.camera.position.x = rx;
           this.camera.position.z = rz;
-          this.camera.position.y = getFloorBaseY(this.activeFloor) + BUILDING.eyeHeight;
+          const room = findRoomAtFt(this.activeFloor,rx/FT,rz/FT).room;
+          const wideWalk = room?.kind === 'living' || room?.kind === 'master' || room?.kind === 'bedroom';
+          const eyeY = getFloorBaseY(this.activeFloor) + (wideWalk ? EYE_HEIGHT : BUILDING.eyeHeight);
+          this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y,eyeY,8,dt);
           this.emitWalkPose();
           this.emitTelemetry();
         }
@@ -1488,48 +1848,27 @@ export class GajvakraScene {
       }
     }
 
-    if (this.mode !== 'walkthrough' && this.controls.enableDamping) {
-      const changed = this.controls.update();
+    this.controls.autoRotate = this.orbitPlaying && !this.isTransitioning;
+    if (this.roomOrbit) {
+      if (this.controls.update(dt)) keepAnimating = true;
+      if (this.roomOrbit.update(this.camera, dt)) keepAnimating = true;
+      _walkEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+      this.walkYaw = _walkEuler.y;
+      this.walkPitch = _walkEuler.x;
+      this.emitWalkPose();
+      this.emitTelemetry();
+    } else if (this.mode !== 'walkthrough' && this.controls.enableDamping) {
+      const changed = this.controls.update(dt);
       if (changed) keepAnimating = true;
     }
 
-    return keepAnimating;
-  }
-
-  private tuneAdaptiveDpr(frameDeltaMs: number) {
-    if (this.isSoftwareGl || this.maxDpr <= 1.15) return;
-    // Ignore idle gaps between on-demand bursts (> 120ms means user wasn't animating)
-    if (frameDeltaMs > 120) {
-      this.slowFrameStreak = 0;
-      this.fastFrameStreak = 0;
-      return;
-    }
-    if (frameDeltaMs > 28) {
-      this.slowFrameStreak += 1;
-      this.fastFrameStreak = 0;
-      if (this.slowFrameStreak >= 10 && this.currentDpr > 1.15) {
-        this.currentDpr = Math.max(1.15, Math.round((this.currentDpr - 0.25) * 100) / 100);
-        this.renderer.setPixelRatio(this.currentDpr);
-        this.slowFrameStreak = 0;
-      }
-    } else if (frameDeltaMs < 15) {
-      this.fastFrameStreak += 1;
-      this.slowFrameStreak = 0;
-      if (this.fastFrameStreak >= 24 && this.currentDpr < this.maxDpr) {
-        this.currentDpr = Math.min(this.maxDpr, Math.round((this.currentDpr + 0.25) * 100) / 100);
-        this.renderer.setPixelRatio(this.currentDpr);
-        this.fastFrameStreak = 0;
-      }
-    } else {
-      this.slowFrameStreak = Math.max(0, this.slowFrameStreak - 1);
-      this.fastFrameStreak = 0;
-    }
+    return keepAnimating || this.orbitPlaying;
   }
 
   private afterDraw(cb: () => void) {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (typeof gl.fenceSync !== 'function') {
-      this.frameId = window.setTimeout(cb, 80);
+      cb();
       return;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1544,21 +1883,21 @@ export class GajvakraScene {
         this.frameId = window.setTimeout(poll, 5);
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 80);
+        cb();
       }
     };
     this.frameId = window.setTimeout(poll, 5);
   }
 
   public requestRender() {
-    if (this.disposed || document.hidden) return;
+    if (this.disposed || this.cinema || document.hidden) return;
     if (this.renderBusy) {
       this.renderDirty = true;
       return;
     }
     this.renderBusy = true;
     this.frameId = requestAnimationFrame(() => {
-      if (this.disposed) return;
+      if (this.disposed || this.cinema) { this.renderBusy = false; return; }
       this.renderDirty = false;
       const now = performance.now();
       const rawDeltaMs = now - this.lastFrameTime;
@@ -1566,12 +1905,15 @@ export class GajvakraScene {
       this.lastFrameTime = now;
 
       const more = this.updateFrame(dt);
+      const active = more || this.renderDirty || this.isDraggingLook;
+      if (this.mode === 'isometric' && this.floorPlate.updateDollhouse(this.camera.position, this.controls.target)) this.markShadowsDirty();
+      this.updateWalkLighting();
       this.renderer.render(this.scene, this.camera);
+      if (!active && this.mode === 'walkthrough' && this.walkInterior?.root.visible) {
+        this.walkInterior.finishStill(this.camera);
+      }
       if (this.postRenderHook) {
         this.postRenderHook(this.renderer.domElement);
-      }
-      if (more) {
-        this.tuneAdaptiveDpr(rawDeltaMs);
       }
       if (this.showMeasurements) {
         this.emitMeasureTags(!more);
@@ -1580,6 +1922,15 @@ export class GajvakraScene {
       if (!this.readyFired && this.renderedFrames >= 1) {
         this.readyFired = true;
         this.callbacks.onReady?.();
+        // Load the shared room lights and environment while the first view is
+        // idle. Direct apartment links already start this import on navigation.
+        if (!this.walkInterior && !this.loadingWalkInterior) {
+          if (typeof window.requestIdleCallback === 'function') {
+            this.interiorWarmup = window.requestIdleCallback(() => this.loadWalkInterior(), {timeout: 1200});
+          } else {
+            this.interiorWarmup = window.setTimeout(() => this.loadWalkInterior(), 350);
+          }
+        }
       }
 
       const done = () => {
@@ -1598,6 +1949,9 @@ export class GajvakraScene {
 
   public dispose() {
     this.disposed = true;
+    this.closeCinema();
+    if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(this.interiorWarmup);
+    else window.clearTimeout(this.interiorWarmup);
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
 
@@ -1616,11 +1970,14 @@ export class GajvakraScene {
     dom.removeEventListener('webglcontextrestored', this.onContextRestored);
 
     this.controls.dispose();
+    this.viewBlend?.remove();
+    this.walkInterior?.dispose();
     this.exterior.dispose();
     this.floorPlate.dispose();
     this.site.dispose();
     this.mats.dispose();
-    this.envTex.dispose();
+    this.skies.forEach(texture => texture.dispose());
+    this.studioMap.dispose();
     this.renderer.dispose();
     if (dom.parentElement) dom.parentElement.removeChild(dom);
   }

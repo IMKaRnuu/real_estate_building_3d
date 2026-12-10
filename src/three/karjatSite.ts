@@ -1,34 +1,14 @@
 import * as THREE from 'three';
-import { BUILDING, FT, SunPreset } from '../data/buildingSpec';
+import { BUILDING, FT } from '../data/buildingSpec';
 import { mergeStaticMeshesInGroup } from './geometryBatcher';
 import { MaterialLibrary } from './materialLibrary';
 
 export interface KarjatSiteRig {
   root: THREE.Group;
-  skyMesh: THREE.Mesh;
   groundGroup: THREE.Group;
-  updateSky: (preset: SunPreset) => void;
+  setInteriorVista: (active: boolean) => void;
   setIsometricStudioMode: (isIso: boolean) => void;
   dispose: () => void;
-}
-
-function createSkyTexture(topHex: string, midHex: string, horizonHex: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 32;
-  c.height = 512;
-  const ctx = c.getContext('2d')!;
-  const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0.0, topHex);
-  grad.addColorStop(0.36, midHex);
-  grad.addColorStop(0.52, horizonHex);
-  grad.addColorStop(0.62, horizonHex);
-  grad.addColorStop(1.0, '#4a4e42');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 32, 512);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 function createPalmTree(height: number, seed: number, mats: MaterialLibrary): THREE.Group {
@@ -64,27 +44,35 @@ function createPalmTree(height: number, seed: number, mats: MaterialLibrary): TH
   crown.position.set(curX, height + 0.2, curZ);
   g.add(crown);
 
-  const frondCount = 9;
-  const frondGeo = new THREE.PlaneGeometry(0.74, 2.7, 2, 4);
-  const posAttr = frondGeo.attributes.position;
-  for (let vi = 0; vi < posAttr.count; vi++) {
-    const y = posAttr.getY(vi);
-    const t = (y + 1.35) / 2.7;
-    const taper = Math.sin(t * Math.PI);
-    posAttr.setX(vi, posAttr.getX(vi) * (0.25 + 0.85 * taper));
-    posAttr.setZ(vi, -t * t * 1.12);
+  // A curved central rib with paired, drooping leaflets leaves gaps for sky and light.
+  const vertices: number[] = [];
+  const triangle = (a: number[], b: number[], c: number[]) => vertices.push(...a, ...b, ...c);
+  const spine = (t: number) => [0, 2.7 * t - 3.7 * t * t, 3.65 * t];
+  for (let j = 0; j < 20; j++) {
+    const t = j / 20;
+    const [x, y, z] = spine(t);
+    const next = spine((j + 1) / 20);
+    const rib = 0.055 * (1 - t);
+    triangle([x - rib, y, z], [x + rib, y, z], next);
+    triangle([x + rib, y, z], [next[0] + rib, next[1], next[2]], next);
+    const span = 0.17 + 0.62 * Math.sin(Math.PI * t);
+    for (const side of [-1, 1]) {
+      const tip = [side * span, y - 0.24 - span * 0.46, z + 0.32];
+      const fold = [side * span * 0.4, y + 0.04, z + 0.16];
+      triangle([0, y, z], fold, tip);
+      triangle(fold, [0, y, z + 0.13], tip);
+    }
   }
-  frondGeo.translate(0, 1.35, 0);
+  const frondGeo = new THREE.BufferGeometry();
+  frondGeo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   frondGeo.computeVertexNormals();
-
-  for (let i = 0; i < frondCount; i++) {
-    const angle = (i / frondCount) * Math.PI * 2 + seed;
-    const pitch = 0.42 + (i % 3) * 0.24;
+  for (let i = 0; i < 13; i++) {
     const frond = new THREE.Mesh(frondGeo, mats.palmFrond);
     frond.position.set(curX, height + 0.45, curZ);
     frond.rotation.order = 'YXZ';
-    frond.rotation.y = angle;
-    frond.rotation.x = pitch;
+    frond.rotation.y = i * 2.39996 + seed;
+    frond.rotation.x = -0.16 - (i % 3) * 0.25;
+    frond.scale.setScalar(0.85 + (i % 4) * 0.08);
     frond.castShadow = true;
     g.add(frond);
   }
@@ -181,35 +169,105 @@ function createSahyadriRange(
   baseHeight: number,
   peakAmp: number,
   seed: number,
-  material: THREE.Material
+  material: THREE.MeshStandardMaterial
 ): THREE.Mesh {
-  const segments = 96;
-  const geo = new THREE.CylinderGeometry(radius, radius + 24, 1, segments, 1, true);
+  // Multiple contour rings give the foothills sloping faces and ridgelines.
+  const geo = new THREE.PlaneGeometry(1, 1, 192, 7);
   const pos = geo.attributes.position;
-
+  const colors = [];
   for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const angle = Math.atan2(z, x);
-
-    if (y > 0) {
-      const ridge1 = Math.sin(angle * 3 + seed) * 0.45 + 0.5;
-      const ridge2 = Math.sin(angle * 7 + seed * 1.9) * 0.28;
-      const ridge3 = Math.cos(angle * 13 + seed * 3.1) * 0.15;
-      const shaped = Math.min(0.88, Math.max(0.12, ridge1 + ridge2 + ridge3));
-      pos.setY(i, baseHeight + shaped * peakAmp);
-    } else {
-      pos.setY(i, -4);
-    }
+    const angle = (pos.getX(i) + 0.5) * Math.PI * 2;
+    const t = pos.getY(i) + 0.5;
+    const ridge = 0.55 + 0.22 * Math.sin(angle * 3 + seed)
+      + 0.16 * Math.sin(angle * 7 + seed * 2) + 0.09 * Math.cos(angle * 15 + seed)
+      + 0.045 * Math.sin(angle * 33) + 0.018 * Math.cos(angle * 71);
+    const spur = Math.sin(angle * 18 + seed + t * 2) * Math.sin(t * Math.PI);
+    const r = radius - (1 - t) * 72 + 9 * spur;
+    const elevation = -3 + Math.pow(t, 1.45) * (baseHeight + ridge * peakAmp) + 3 * spur;
+    pos.setXYZ(i, Math.cos(angle) * r, elevation, Math.sin(angle) * r);
+    const shade = 0.53 + 0.22 * t + 0.15 * spur + 0.10 * Math.cos(angle * 31 + t * 4);
+    colors.push(shade, shade, shade);
   }
   geo.computeVertexNormals();
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   const mesh = new THREE.Mesh(geo, material);
-  (material as THREE.MeshStandardMaterial).side = THREE.BackSide;
+  mesh.userData.noMerge = true;
+  mesh.userData.interiorVista = true;
+  material.vertexColors = true;
+  material.side = THREE.DoubleSide;
   return mesh;
 }
 
-export function createKarjatSite(mats: MaterialLibrary, initialPreset: SunPreset): KarjatSiteRig {
+// Distant foliage uses cutout silhouettes so the individual leaf clusters
+// survive at balcony height without adding thousands of shadow casters.
+function createValleyGroves() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 384;
+  const ctx = canvas.getContext('2d')!;
+  let seed = 843;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const branches: Array<{ x: number; y: number; radius: number }> = [];
+  function branch(x: number, y: number, length: number, angle: number, depth: number) {
+    const endX = x + Math.sin(angle) * length;
+    const endY = y - Math.cos(angle) * length;
+    ctx.strokeStyle = '#594b3b';
+    ctx.lineWidth = 1.2 + depth * 1.7;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+    if (depth === 0) {
+      branches.push({ x: endX, y: endY, radius: 14 + random() * 17 });
+      return;
+    }
+    branch(endX, endY, length * (0.61 + random() * 0.15), angle - 0.30 - random() * 0.48, depth - 1);
+    branch(endX, endY, length * (0.63 + random() * 0.14), angle + 0.30 + random() * 0.48, depth - 1);
+  }
+  for (let i = -1; i <= 1; i++) branch(192, 379, 86, i * 0.26, 5);
+  for (const clump of branches.sort((a, b) => b.y - a.y)) {
+    for (let j = 0; j < 220; j++) {
+      const angle = random() * 2 * Math.PI;
+      const r = Math.sqrt(random()) * clump.radius;
+      const dx = Math.cos(angle) * r, dy = Math.sin(angle) * r;
+      const light = Math.round(20 + 12 * random() - 7 * dy / clump.radius);
+      ctx.fillStyle = 'hsl(' + (82 + random() * 18) + ' 24% ' + light + '%)';
+      ctx.beginPath();
+      ctx.ellipse(clump.x + dx, clump.y + dy, 2 + random() * 3, 1.5 + random() * 2, angle, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const foliage = new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide, alphaTest: 0.35 });
+  const ringCount = 5, perRing = 119;
+  const grove = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), foliage, ringCount * perRing);
+  const dummy = new THREE.Object3D();
+  const tint = new THREE.Color();
+  let count = 0;
+  for (let ring = 0; ring < ringCount; ring++) {
+    for (let i = 0; i < perRing; i++) {
+      const angle = i * 2.39996 + ring * 0.8;
+      const radius = 115 + ring * 14 + random() * 16;
+      const x = radius * Math.cos(angle), z = radius * Math.sin(angle);
+      if (Math.abs(x) < 122 && Math.abs(z - 28) < 12) continue;
+      const h = 7 + random() * 7;
+      dummy.position.set(x, h / 2, z);
+      dummy.rotation.y = Math.atan2(x, z);
+      dummy.scale.set(h * (0.93 + random() * 0.55), h, 1);
+      dummy.updateMatrix();
+      grove.setMatrixAt(count, dummy.matrix);
+      tint.setScalar(0.70 + random() * 0.30);
+      grove.setColorAt(count++, tint);
+    }
+  }
+  grove.count = count;
+  return grove;
+}
+
+export function createKarjatSite(mats: MaterialLibrary): KarjatSiteRig {
   const root = new THREE.Group();
   root.name = 'KarjatSiteEnvironment';
 
@@ -217,19 +275,10 @@ export function createKarjatSite(mats: MaterialLibrary, initialPreset: SunPreset
   const D = BUILDING.depthFt * FT; // 25.60 m
   const drivewayW = 15.83 * FT; // 15'10" = 4.82 m perimeter vehicular driveway
 
-  // 1. Atmospheric Gradient Sky Dome
-  const skyGeo = new THREE.SphereGeometry(320, 32, 20);
-  let skyTex = createSkyTexture(initialPreset.skyTop, initialPreset.skyMid, initialPreset.skyHorizon);
-  const skyMat = new THREE.MeshBasicMaterial({
-    map: skyTex,
-    side: THREE.BackSide,
-    fog: false,
-    depthWrite: false,
-  });
-  const skyMesh = new THREE.Mesh(skyGeo, skyMat);
-  root.add(skyMesh);
-
   const groundGroup = new THREE.Group();
+  const groves = createValleyGroves();
+  groves.userData.interiorVista = true;
+  groundGroup.add(groves);
   root.add(groundGroup);
 
   // 2. Karjat Green Valley Ground Plane
@@ -237,13 +286,21 @@ export function createKarjatSite(mats: MaterialLibrary, initialPreset: SunPreset
   groundPlane.rotation.x = -Math.PI / 2;
   groundPlane.position.y = -0.06;
   groundPlane.receiveShadow = true;
+  groundPlane.userData.interiorVista = true;
   groundGroup.add(groundPlane);
 
   // Subtle Ulhas River glint in the distant Karjat valley (North-West)
-  const river = new THREE.Mesh(new THREE.PlaneGeometry(160, 14), mats.waterBlue);
-  river.rotation.x = -Math.PI / 2;
-  river.rotation.z = 0.25;
-  river.position.set(-40, -0.02, -98);
+  const riverBed = new THREE.PlaneGeometry(1, 1, 64, 1);
+  const bank = riverBed.attributes.position;
+  for (let i = 0; i < bank.count; i++) {
+    const t = bank.getX(i);
+    const z = -102 + 11 * Math.sin(t * 6) - 7 * Math.cos(t * 12);
+    bank.setXYZ(i, t * 290, -0.035, z - bank.getY(i) * (9 + 3 * Math.cos(t * 13)));
+  }
+  riverBed.computeVertexNormals();
+  const river = new THREE.Mesh(riverBed, mats.waterBlue);
+  river.userData.interiorVista = true;
+  river.userData.noMerge = true;
   groundGroup.add(river);
 
   // 3. Compound Paved Yard + 15'10" Perimeter Vehicular Driveways (Brochure Page 4)
@@ -433,8 +490,8 @@ export function createKarjatSite(mats: MaterialLibrary, initialPreset: SunPreset
   }
 
   // 8. Distant Sahyadri Mountain Silhouettes
-  const nearHills = createSahyadriRange(185, 6, 36, 1.3, mats.sahyadriNear);
-  const farPeaks = createSahyadriRange(255, 16, 62, 4.1, mats.sahyadriFar);
+  const nearHills = createSahyadriRange(213, 6, 28, 1.3, mats.sahyadriNear);
+  const farPeaks = createSahyadriRange(290, 15, 49, 4.1, mats.sahyadriFar);
   groundGroup.add(nearHills, farPeaks);
 
   // Batch all static site geometry (palms, hedges, cars, lamps, striping) by material
@@ -455,29 +512,25 @@ export function createKarjatSite(mats: MaterialLibrary, initialPreset: SunPreset
   isoStudioPlane.visible = false;
   root.add(isoStudioPlane);
 
-  function updateSky(preset: SunPreset) {
-    const nextTex = createSkyTexture(preset.skyTop, preset.skyMid, preset.skyHorizon);
-    skyMat.map = nextTex;
-    skyMat.needsUpdate = true;
-    skyTex.dispose();
-    skyTex = nextTex;
+  const siteDetails = groundGroup.children.filter(child => !child.userData.interiorVista);
+  function setInteriorVista(active: boolean) {
+    for (const detail of siteDetails) detail.visible = !active;
   }
 
   function setIsometricStudioMode(isIso: boolean) {
     groundGroup.visible = !isIso;
-    skyMesh.visible = !isIso;
     isoStudioPlane.visible = isIso;
   }
 
   return {
     root,
-    skyMesh,
     groundGroup,
-    updateSky,
     setIsometricStudioMode,
+    setInteriorVista,
     dispose() {
-      skyTex.dispose();
-      skyMat.dispose();
+      groves.dispose();
+      groves.material.map?.dispose();
+      groves.material.dispose();
       (isoStudioPlane.material as THREE.Material).dispose();
       root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
